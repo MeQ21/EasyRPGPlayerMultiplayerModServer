@@ -287,6 +287,39 @@ class MClient {
 		chatMessageData.set(encoder.encode(message).slice(0, 512), 32);
 		this.sendMDataPackets(MData.make({accountId: 0}, CHAT_MESSAGE_SLOT, chatMessageData, MData.scope.responce));		
 	}
+
+	updateAuthSession(session) {
+		const accountId = session?.accountId ?? null;
+		const accountType = session?.accountType ?? 'anonymous';
+		const username = session ? (session.username ?? null) : `Guest${this.#connectionId}`;
+		const guestUuid = session?.guestUuid ?? null;
+		const identityChanged = accountId !== this.#accountId
+			|| accountType !== this.#accountType
+			|| username !== this.#username
+			|| guestUuid !== this.#guestUuid;
+		const banned = isIpBanned(this.#ip) || (accountId ? isAccountBanned(accountId) : false);
+
+		if (!identityChanged) {
+			this.setBanned(banned);
+			return false;
+		}
+
+		const map = this.#map;
+		if (map && !this.#banned) {
+			map.clientIdentityChanging(this);
+		}
+
+		this.#accountId = accountId;
+		this.#accountType = accountType;
+		this.#username = username;
+		this.#guestUuid = guestUuid;
+		this.#banned = banned;
+
+		if (map && !this.#banned) {
+			map.clientIdentityChanged(this);
+		}
+		return true;
+	}
 }
 
 module.exports = MClient;
