@@ -10,11 +10,25 @@ directly. Run this script on a server that CAN reach Discord
 
 Wire protocol (same as backend/server/chat-relay.js):
     each message is one frame:
-        [4 bytes: uint32 big-endian content length][content: UTF-8 bytes]
+        [4 bytes: uint32 big-endian frame length][frame: UTF-8 bytes]
+    the frame is a JSON object:
+        {"content": <text>, "username": <optional>, "avatar_url": <optional>}
+    Plain UTF-8 text frames (from older backends) are still accepted and are
+    posted as plain messages without a custom username or avatar.
 
 Every received frame is posted to the Discord webhook as a regular text
-message: {"content": <content>}. HTTP 429 rate limits are retried using the
-delay Discord reports. Standard library only - no dependencies.
+message with the sender's identity applied and two restrictions on player
+content:
+    - the frame's "username" ("Player (Game)") overrides the webhook's
+      default name and its "avatar_url" (the player's profile picture,
+      served by the game server) is fetched by Discord as the message
+      avatar, so messages look like genuine player messages.
+    - allowed_mentions.parse is empty, so players cannot mention, ping or
+      notify anyone (@everyone, @here, <@user>, <@&role> stay plain text).
+    - the SUPPRESS_EMBEDS message flag is set, so links shared by players
+      do not generate link-preview embeds.
+HTTP 429 rate limits are retried using the delay Discord reports. Standard
+library only - no dependencies.
 
 Usage:
     python3 discord_relay.py --webhook-url https://discord.com/api/webhooks/...
@@ -45,11 +59,66 @@ REQUEST_TIMEOUT_SECONDS = 15
 # Discord sits behind Cloudflare, which answers 403 to requests that use the
 # default "Python-urllib" User-Agent, so identify ourselves explicitly.
 USER_AGENT = "discord-chat-relay/1.0"
+# Message flag (1 << 2) that tells Discord not to include any embeds for the
+# message, which also stops shared links from being turned into link
+# previews. It is one of the few flags webhook execution allows.
+SUPPRESS_EMBEDS_FLAG = 1 << 2
+# Discord allows webhook usernames up to 80 characters (nickname rules apply).
+WEBHOOK_USERNAME_MAX_LENGTH = 80
 
 
-async def post_to_webhook(webhook_url: str, content: str) -> None:
+def parse_frame(data: bytes):
+    """Splits a wire frame into (content, username, avatar_url).
+
+    Frames are JSON objects: {"content": ..., "username": ..., "avatar_url": ...}.
+    Older backends sent plain UTF-8 text; such frames are returned as content
+    with no username or avatar.
+    """
+    text = data.decode("utf-8", errors="replace")
+    try:
+        parsed = json.loads(text)
+    except ValueError:
+        return text, None, None
+    if isinstance(parsed, dict) and isinstance(parsed.get("content"), str):
+        username = parsed.get("username")
+        avatar_url = parsed.get("avatar_url")
+        return (
+            parsed["content"],
+            username if isinstance(username, str) else None,
+            avatar_url if isinstance(avatar_url, str) else None,
+        )
+    return text, None, None
+
+
+def build_payload(content: str, username: str = None, avatar_url: str = None) -> bytes:
+    """Builds the webhook request body for one player message.
+
+    - "username" and "avatar_url" make the message look like it comes from
+      the player: their name + game as the webhook username and their
+      profile picture as the avatar. Both are optional; when missing,
+      Discord falls back to the webhook's default name and avatar.
+    - "allowed_mentions": {"parse": []} makes Discord ignore every mention
+      type in the content (webhooks parse user mentions by default), so
+      players can never ping or notify anyone; mention-like text is
+      delivered as plain text instead.
+    - "flags": SUPPRESS_EMBEDS keeps Discord from attaching embeds, so
+      links posted by players render as plain links without previews.
+    """
+    payload = {
+        "content": content,
+        "flags": SUPPRESS_EMBEDS_FLAG,
+        "allowed_mentions": {"parse": []},
+    }
+    if username:
+        payload["username"] = username[:WEBHOOK_USERNAME_MAX_LENGTH]
+    if avatar_url and avatar_url.startswith(("http://", "https://")):
+        payload["avatar_url"] = avatar_url
+    return json.dumps(payload).encode("utf-8")
+
+
+async def post_to_webhook(webhook_url: str, content: str, username: str = None, avatar_url: str = None) -> None:
     """Posts one message to the Discord webhook, retrying on HTTP 429."""
-    payload = json.dumps({"content": content}).encode("utf-8")
+    payload = build_payload(content, username, avatar_url)
     retries = 0
     while True:
         request = urllib.request.Request(
@@ -61,7 +130,11 @@ async def post_to_webhook(webhook_url: str, content: str) -> None:
         try:
             with urllib.request.urlopen(request, timeout=REQUEST_TIMEOUT_SECONDS) as response:
                 response.read()
-                log.info("Posted message to Discord (%d chars)", len(content))
+                log.info(
+                    "Posted message to Discord from %s (%d chars)",
+                    username or "webhook default",
+                    len(content),
+                )
                 return
         except urllib.error.HTTPError as error:
             body = _read_error_body(error)
@@ -128,12 +201,12 @@ async def read_frames(reader: asyncio.StreamReader, peer: str, webhook_url: str)
                 log.warning("Client sent an invalid frame length (%d), dropping connection", length)
                 return
             body = await reader.readexactly(length)
-            content = body.decode("utf-8", errors="replace")
+            content, username, avatar_url = parse_frame(body)
             if not content.strip():
                 continue
             # Discord webhooks accept a few requests per two seconds; the game
             # server is rate limited anyway, but serialize + delay for safety.
-            await post_to_webhook(webhook_url, content)
+            await post_to_webhook(webhook_url, content, username, avatar_url)
     except asyncio.IncompleteReadError:
         log.info("Game server %s disconnected", peer)
     except asyncio.CancelledError:
