@@ -175,12 +175,20 @@ message over plain TCP to a relay server, which forwards it to the webhook.
    ```
 
 An empty `chatRelayHost` (the default) disables the feature. Every game shares
-the same relay; each message is sent as a plain text frame and posted by the
-relay as a regular text message in the form
+the same relay; each message is sent as a JSON frame carrying the message
+text, the sender's name and the relay settings, and posted by the relay as a
+regular text message that looks like it comes from the player:
 
-```
-**<game>** <player>: <message>
-```
+- The webhook username is the player's name plus the game they play, e.g.
+  `Alice (Yume)`.
+- The player's profile picture is used as the message avatar. To make this
+  work, set `server.publicUrl` in the backend config to the public base URL
+  of your site (for example `https://play.example.com`); the relay then sends
+  the absolute profile picture URL (`/api/users/<id>/pfp`) as the webhook
+  `avatar_url`, which Discord fetches. When `publicUrl` is empty (the
+  default), messages are posted without avatars.
+- Mentions in player messages are never parsed (no pings, no notifications)
+  and links posted by players never generate embed previews.
 
 Delivery is best-effort: messages are queued and written one at a time over a
 reconnecting connection, the relay retries Discord rate limits (HTTP 429)

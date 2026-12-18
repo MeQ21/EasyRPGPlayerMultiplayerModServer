@@ -4,6 +4,7 @@
 		"port": 4040,
 		"chatRelayHost": "",
 		"chatRelayPort": 25000,
+		"publicUrl": "",
 		"frameBufferUploadDir": "../frame_buffer_uploads",
 		"frameBufferUploadsPerMinute": 30,
 		"frameBufferBytesPerHour": 104857600,
