@@ -34,6 +34,7 @@ class MainServer {
 	#wsRateLimiter;
 	#host;
 	#httpServer;
+	#keepAliveTimer;
 	mdata;
 	#frontendPath;
 	#frameBufferUploadDir;
@@ -95,6 +96,7 @@ class MainServer {
 		this.#emojisIndex = loadEmojis(this.#emojisDir);
 
 		this.#host.on('connection', (client, request)=>this.onConnect(client, request));
+		this.#startKeepAlive(conf.rules?.connection?.keepAliveSeconds);
 		LogHelper.log(`Running server at port ${hostArgs.port}`)
 		LogHelper.log(`Serving frontend from ${this.#frontendPath}`)
 	}
@@ -483,6 +485,24 @@ class MainServer {
 		return app;
 	}
 
+	// A hidden browser tab pauses the game, so it sends nothing. If nobody else on
+	// the map moves either, the connection has no traffic, and proxies in front of
+	// the server (Cloudflare closes WebSockets after 100 seconds without traffic)
+	// drop it. A ping every few seconds keeps it alive: browsers answer pings on
+	// their own, even for background tabs.
+	#startKeepAlive(seconds) {
+		if (!(seconds > 0)) return;
+		this.#keepAliveTimer = setInterval(() => {
+			for (const client of Object.values(this.#clients)) {
+				const ws = client.ws;
+				if (ws && ws.readyState === WebSocket.OPEN) {
+					try { ws.ping(); } catch (_) { /* closing */ }
+				}
+			}
+		}, seconds * 1000);
+		this.#keepAliveTimer.unref?.();
+	}
+
 	getGameServer(name) {
 		let gs = this.gameservers.get(name);
 		if(!gs) {
@@ -571,6 +591,7 @@ class MainServer {
 	}
 
 	close(callback = () => {}) {
+		clearInterval(this.#keepAliveTimer);
 		for (const client of Object.values(this.#clients)) {
 			try { client.ws.terminate(); } catch (_) { /* already gone */ }
 		}

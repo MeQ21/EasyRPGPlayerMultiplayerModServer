@@ -18,7 +18,8 @@
 	"rules": {
 		"connection": {
 			"maxPerIp": 12,
-			"maxPerAccount": 1
+			"maxPerAccount": 1,
+			"keepAliveSeconds": 30
 		},
 		"rateLimit": {
 			"login": {
