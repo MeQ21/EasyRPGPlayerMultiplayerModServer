@@ -4,6 +4,7 @@
 		"port": 4040,
 		"frontendPath": "../EasyRPGPlayerMultiplayerModFrontend",
 		"chatRelayHost": "",
-		"chatRelayPort": 25000
+		"chatRelayPort": 25000,
+		"publicUrl": ""
 	}
 }

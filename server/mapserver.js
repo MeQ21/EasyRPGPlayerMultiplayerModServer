@@ -5,6 +5,7 @@ const { NpcSyncModule } = require("./modules/npc-sync");
 const { ChatRateLimiter } = require("./chat-rate-limit");
 const { ChatRelay } = require("./chat-relay");
 const { parsePersonalChatMessage } = require("./chat-message");
+const { getAccountPfp } = require("./database");
 
 // Slot of the chat messages (DataPacketSlot::chatmsg in the game). The payload is the
 // nametag (32 bytes) and then the message (up to 512 bytes, UTF-8, ends with a 0 byte).
@@ -21,7 +22,11 @@ function chatMessageCharacters(payload) {
 const chatRateLimiter = new ChatRateLimiter(config.rules.chatRateLimit);
 // One relay connection for the whole server, so global chat from every game
 // reaches the same Discord channel
-const chatRelay = new ChatRelay(config.server.chatRelayHost, config.server.chatRelayPort);
+const chatRelay = new ChatRelay(
+	config.server.chatRelayHost,
+	config.server.chatRelayPort,
+	config.server.publicUrl
+);
 
 const MAX_DATA_BATCH_BYTES = 1024 * 1024;
 const MAX_DATA_BATCH_RECORDS = 0xffff;
@@ -95,8 +100,13 @@ class MapServer {
 			}
 			// Global chat messages (sent with the broadcastForGame flag) are also
 			// mirrored to the configured chat relay, which forwards them to Discord.
+			// The sender's profile picture (registered accounts only) is looked up
+			// so the relay can use it as the avatar of the Discord message.
 			if(packet.flags.broadcastForGame) {
-				chatRelay.sendGlobalChatMessage(client.game.name, client.username, packet.data);
+				const pfp = client.accountId ? getAccountPfp(client.accountId) : null;
+				chatRelay.sendGlobalChatMessage(client.game.name, client.username, packet.data, {
+					avatarUrl: pfp ? pfp.pfpUrl : null
+				});
 			}
 		}
 		if(this.npcSync?.isSlotHandledByThisModule(packet.slot)) {

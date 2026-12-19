@@ -10,15 +10,24 @@ const LogHelper = require('../loghelper');
 // (scripts/discord_relay.py) instead of being posted to Discord directly.
 // Each message is written as one frame:
 //
-//   [4 bytes: uint32 big-endian content length][content: UTF-8 bytes]
+//   [4 bytes: uint32 big-endian frame length][frame: UTF-8 JSON]
 //
-// The relay forwards every frame to the Discord webhook as a regular text
-// message. Delivery is best-effort: messages go through a queue that writes
-// them one at a time, the connection is re-established lazily after an
-// error, and failures are only logged - gameplay is never affected.
+// The frame is a JSON object:
+//
+//   {"content": "...", "username": "Player (Game)", "avatar_url": "https://..."}
+//
+// `username` and `avatar_url` are optional. The relay posts each frame to
+// the Discord webhook with that username and avatar, so messages look like
+// they come from the player themselves (their name and game as the webhook
+// username, their profile picture as the avatar). Delivery is best-effort:
+// messages go through a queue that writes them one at a time, the connection
+// is re-established lazily after an error, and failures are only logged -
+// gameplay is never affected.
 
 const CHAT_NAMETAG_BYTES = 32;
 const DISCORD_CONTENT_MAX_LENGTH = 2000;
+// Discord allows webhook usernames up to 80 characters (nickname rules apply).
+const DISCORD_USERNAME_MAX_LENGTH = 80;
 const MAX_QUEUE_SIZE = 100;
 const LENGTH_PREFIX_BYTES = 4;
 const MAX_FRAME_BYTES = 65536;
@@ -41,33 +50,75 @@ function decodeChatPayload(payload) {
 	};
 }
 
-/** Builds the plain text content of the Discord message for a chat message. */
-function formatGlobalChatMessage(gameName, username, message) {
-	const text = `**${gameName}** ${username}: ${message}`;
-	return text.length > DISCORD_CONTENT_MAX_LENGTH
-		? text.slice(0, DISCORD_CONTENT_MAX_LENGTH)
-		: text;
+/**
+ * Builds the text content of the Discord message. The author and the game
+ * are carried by the webhook username instead of the message text, so the
+ * content is just the message itself.
+ */
+function formatGlobalChatMessage(message) {
+	return message.length > DISCORD_CONTENT_MAX_LENGTH
+		? message.slice(0, DISCORD_CONTENT_MAX_LENGTH)
+		: message;
 }
 
-/** Builds the wire frame for one message: uint32 length prefix + UTF-8 content. */
-function encodeFrame(content) {
-	const body = Buffer.from(content, 'utf8');
-	const frame = Buffer.alloc(LENGTH_PREFIX_BYTES + body.length);
-	frame.writeUInt32BE(body.length, 0);
-	body.copy(frame, LENGTH_PREFIX_BYTES);
-	return frame;
+/**
+ * Builds the webhook username for a message: "Player (Game)". Discord
+ * sanitizes webhook names like nicknames (most unicode is fine, zero-width
+ * and control characters are limited), so those are stripped and whitespace
+ * is collapsed here as well; the result is capped at Discord's 80-character
+ * limit for webhook names.
+ */
+function formatRelayUsername(author, gameName) {
+	const game = typeof gameName === 'string' ? gameName.trim() : '';
+	const name = game ? `${author} (${game})` : `${author}`;
+	const cleaned = name
+		.replace(/[\u0000-\u001f\u007f\u200b-\u200f\u2028\u2029\ufeff]/g, '')
+		.replace(/\s+/g, ' ')
+		.trim();
+	return cleaned.length > DISCORD_USERNAME_MAX_LENGTH
+		? cleaned.slice(0, DISCORD_USERNAME_MAX_LENGTH)
+		: cleaned;
+}
+
+/**
+ * Turns the site-relative profile picture path of a player (e.g.
+ * "/api/users/5/pfp?v=123") into an absolute URL Discord can fetch, using
+ * the configured public site URL. Returns null when no avatar can be
+ * resolved (public URL not configured, malformed input, ...).
+ */
+function resolveAvatarUrl(publicUrl, avatarUrl) {
+	if (typeof avatarUrl !== 'string' || !avatarUrl.startsWith('/')) return null;
+	if (typeof publicUrl !== 'string' || publicUrl.trim() === '') return null;
+	try {
+		const url = new URL(avatarUrl, publicUrl.trim());
+		if (url.protocol !== 'http:' && url.protocol !== 'https:') return null;
+		return url.toString();
+	} catch (_) {
+		return null;
+	}
+}
+
+/** Builds the wire frame for one message: uint32 length prefix + UTF-8 JSON. */
+function encodeFrame(frame) {
+	const body = Buffer.from(typeof frame === 'string' ? frame : JSON.stringify(frame), 'utf8');
+	const encoded = Buffer.alloc(LENGTH_PREFIX_BYTES + body.length);
+	encoded.writeUInt32BE(body.length, 0);
+	body.copy(encoded, LENGTH_PREFIX_BYTES);
+	return encoded;
 }
 
 class ChatRelay {
 	#host;
 	#port;
+	#publicUrl;
 	#socket = null;
 	#queue = [];
 	#draining = false;
 
-	constructor(host, port) {
+	constructor(host, port, publicUrl) {
 		this.#host = typeof host === 'string' ? host.trim() : '';
 		this.#port = Number(port);
+		this.#publicUrl = typeof publicUrl === 'string' ? publicUrl.trim() : '';
 	}
 
 	get enabled() {
@@ -77,21 +128,29 @@ class ChatRelay {
 	/**
 	 * Queues a global chat message for delivery. `payload` is the raw chat
 	 * packet payload (nametag + message); `username` is only used as a
-	 * fallback when the payload carries no nametag.
+	 * fallback when the payload carries no nametag. `options.avatarUrl` is
+	 * the site-relative profile picture path of the sender, when they have
+	 * one; it is turned into an absolute URL with the configured public URL.
 	 */
-	sendGlobalChatMessage(gameName, username, payload) {
+	sendGlobalChatMessage(gameName, username, payload, options = {}) {
 		if (!this.enabled) return;
 		const decoded = decodeChatPayload(payload);
 		const message = decoded.message.trim();
 		if (message === '') return;
 		const author = decoded.nametag.trim() || username || 'unknown';
 
-		const content = formatGlobalChatMessage(gameName, author, message);
+		const frame = {
+			content: formatGlobalChatMessage(message),
+			username: formatRelayUsername(author, gameName)
+		};
+		const avatarUrl = resolveAvatarUrl(this.#publicUrl, options?.avatarUrl);
+		if (avatarUrl) frame.avatar_url = avatarUrl;
+
 		if (this.#queue.length >= MAX_QUEUE_SIZE) {
 			LogHelper.warn('Chat relay queue is full, dropping a global chat message');
 			return;
 		}
-		this.#queue.push(content);
+		this.#queue.push(frame);
 		this.#drainQueue();
 	}
 
@@ -100,8 +159,8 @@ class ChatRelay {
 		this.#draining = true;
 		try {
 			while (this.#queue.length > 0) {
-				const content = this.#queue.shift();
-				const ok = await this.#write(content);
+			const frame = this.#queue.shift();
+			const ok = await this.#write(frame);
 				if (!ok) {
 					// Connection is gone: keep the remaining messages queued and let the
 					// next send reconnect (the socket is already torn down).
@@ -119,14 +178,14 @@ class ChatRelay {
 	 * the connection is gone (the socket is torn down so the next message
 	 * reconnects).
 	 */
-	async #write(content) {
+	async #write(frame) {
 		try {
 			if (!this.#socket) this.#connect();
-			const frame = encodeFrame(content);
-			if (frame.length > MAX_FRAME_BYTES) return true; // unreachable, kept as a guard
+			const encoded = encodeFrame(frame);
+			if (encoded.length > MAX_FRAME_BYTES) return true; // unreachable, kept as a guard
 			const socket = this.#socket;
 			return await new Promise((resolve) => {
-				socket.write(frame, (error) => {
+				socket.write(encoded, (error) => {
 					if (error) {
 						LogHelper.warn(`Chat relay write failed: ${error.message}`);
 						this.#destroySocket();
@@ -163,4 +222,11 @@ class ChatRelay {
 	}
 }
 
-module.exports = { ChatRelay, decodeChatPayload, formatGlobalChatMessage, encodeFrame };
+module.exports = {
+	ChatRelay,
+	decodeChatPayload,
+	formatGlobalChatMessage,
+	formatRelayUsername,
+	resolveAvatarUrl,
+	encodeFrame
+};
