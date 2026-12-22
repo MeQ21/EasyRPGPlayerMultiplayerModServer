@@ -42,6 +42,7 @@ const { createRateLimiter, clientIpFromRequest, DEFAULT_RATE_LIMITS } = require(
 const {
 	getUtcDay,
 	createDailyTargets,
+	getEligibleMapIds,
 	getNextExplorationLocation,
 } = require('./daily-quests');
 
@@ -59,6 +60,7 @@ class MainServer {
 	#pfpUploadDir;
 	#gameNames;
 	#locationsByGame;
+	#questLocationsByGame;
 	#app;
 	#emojisDir;
 	#emojisIndex;
@@ -77,6 +79,7 @@ class MainServer {
 		this.#emojisDir = path.resolve(hostArgs.emojisDir);
 		this.#gameNames = new Set();
 		this.#locationsByGame = new Map();
+		this.#questLocationsByGame = new Map();
 		this.#refreshGameList();
 		this.#settleDailyQuestRewards();
 		this.#dailyQuestTimer = setInterval(() => {
@@ -141,6 +144,7 @@ class MainServer {
 		const gamesDir = path.join(this.#frontendPath, 'games');
 		const names = new Set();
 		const locations = new Map();
+		const questLocations = new Map();
 		try {
 			if (fs.existsSync(gamesDir)) {
 				for (const entry of fs.readdirSync(gamesDir, { withFileTypes: true })) {
@@ -156,7 +160,41 @@ class MainServer {
 								gameLocations.add(mapId);
 							}
 						}
-						if (gameLocations.size) locations.set(entry.name, gameLocations);
+						locations.set(entry.name, gameLocations);
+
+						let mapMetadata = {};
+						const mapsFile = path.join(gamePath, 'maps.json');
+						try {
+							mapMetadata = JSON.parse(fs.readFileSync(mapsFile, 'utf8'));
+							if (!mapMetadata || typeof mapMetadata !== 'object' || Array.isArray(mapMetadata)) {
+								throw new Error('Expected a JSON object');
+							}
+						} catch (error) {
+							LogHelper.warn(`Could not load map names for daily quests in ${entry.name}: ${error.message}`);
+						}
+
+						let excludedMapIds = [];
+						const exclusionsFile = path.join(gamePath, 'daily-quest-exclusions.json');
+						try {
+							if (fs.existsSync(exclusionsFile)) {
+								const exclusions = JSON.parse(fs.readFileSync(exclusionsFile, 'utf8'));
+								if (!exclusions || typeof exclusions !== 'object' || Array.isArray(exclusions) ||
+									!Array.isArray(exclusions.excludeMapIds)) {
+									throw new Error('Expected an object with an excludeMapIds array');
+								}
+								excludedMapIds = exclusions.excludeMapIds.filter((mapId) =>
+									Number.isInteger(mapId) && mapId > 0 && mapId <= 65535
+								);
+								if (excludedMapIds.length !== exclusions.excludeMapIds.length) {
+									LogHelper.warn(`Ignoring invalid map IDs in ${exclusionsFile}`);
+								}
+							}
+						} catch (error) {
+							LogHelper.warn(`Could not load quest exclusions for ${entry.name}: ${error.message}`);
+						}
+						questLocations.set(entry.name, new Set(
+							getEligibleMapIds([...gameLocations], mapMetadata, excludedMapIds)
+						));
 					}
 				}
 			}
@@ -165,6 +203,7 @@ class MainServer {
 		}
 		this.#gameNames = names;
 		this.#locationsByGame = locations;
+		this.#questLocationsByGame = questLocations;
 		this.#dailyTargets = new Map();
 		this.#dailyTargetsDay = null;
 	}
@@ -200,7 +239,7 @@ class MainServer {
 			this.#dailyTargetsDay = day;
 		}
 		if (!this.#dailyTargets.has(gameId)) {
-			const locations = [...(this.#locationsByGame.get(gameId) ?? [])]
+			const locations = [...(this.#questLocationsByGame.get(gameId) ?? [])]
 				.map((mapId) => ({ gameId, mapId }));
 			this.#dailyTargets.set(gameId, createDailyTargets(day, locations, gameId));
 		}
