@@ -73,6 +73,7 @@ class MClient {
 		this.#game = server.getGameServer(gameServerName);
 		this.#game.connectClient(this);
 		this.mdata = new MData();
+		this.friendLocation = null;
 	}
 
 	get map() { return this.#map; }
@@ -80,6 +81,7 @@ class MClient {
 		if(this.#map) {
 			this.#map.disconnectClient(this);
 		}
+		this.friendLocation = null;
 		this.#map = map; 
 		map.connectClient(this);
 	}

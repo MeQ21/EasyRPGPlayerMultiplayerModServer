@@ -722,6 +722,20 @@ function getFriendships(accountId) {
     return { accepted, outgoing, incoming };
 }
 
+function areFriends(accountId, otherAccountId) {
+    const account = accountId.toString();
+    const other = otherAccountId.toString();
+    if (!/^\d+$/.test(account) || !/^\d+$/.test(other) || account === other) {
+        return false;
+    }
+    return !!db.prepare(`
+        SELECT 1 FROM friendships
+        WHERE status = 'accepted'
+          AND ((requester_id = ? AND addressee_id = ?)
+            OR (requester_id = ? AND addressee_id = ?))
+    `).get(account, other, other, account);
+}
+
 function createFriendRequest(requesterId, addresseeId) {
     const requester = requesterId.toString();
     const addressee = addresseeId.toString();
@@ -1199,6 +1213,7 @@ module.exports = {
     cleanupExpiredGuests,
     getGuestAccountTtlDays,
     getFriendships,
+    areFriends,
     createFriendRequest,
     respondFriendRequest,
     removeFriendship,
