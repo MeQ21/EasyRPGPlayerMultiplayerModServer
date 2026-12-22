@@ -5,6 +5,7 @@
 		"frontendPath": "../EasyRPGPlayerMultiplayerModFrontend",
 		"chatRelayHost": "",
 		"chatRelayPort": 25000,
-		"publicUrl": ""
+		"publicUrl": "",
+		"scoreDisplayName": "Nekoin"
 	}
 }

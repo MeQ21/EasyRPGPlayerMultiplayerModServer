@@ -5,6 +5,7 @@
 		"chatRelayHost": "",
 		"chatRelayPort": 25000,
 		"publicUrl": "",
+		"scoreDisplayName": "Nekoin",
 		"frameBufferUploadDir": "../frame_buffer_uploads",
 		"frameBufferUploadsPerMinute": 30,
 		"frameBufferBytesPerHour": 104857600,

@@ -245,6 +245,8 @@ class MapServer {
 		}
 		this.clientCount++;
 		this.npcSync?.clientJoined(client);
+		this.gameserver.mainserver.handleMapJoin?.(client, this);
+		this.gameserver.mainserver.handleMapOccupancyChange?.(this);
 	}
 
 	disconnectClient(client) {
@@ -254,6 +256,7 @@ class MapServer {
 		}
 		this.clientCount--;
 		this.npcSync?.clientLeft(client);
+		this.gameserver.mainserver.handleMapOccupancyChange?.(this);
 		if(this.clientCount === 0) {
 			this.gameserver.removeEmptyMap(this);
 		}

@@ -14,8 +14,21 @@ const authRoutes = require('./auth-routes');
 const createFriendsRouter = require('./friends-routes');
 const createMuteRouter = require('./mute-routes');
 const createBanRouter = require('./ban-routes');
-const { validateSession, isAccountBanned, isIpBanned } = require('./database');
-const { saveCapture, getCaptures, deleteCapture } = require('./database');
+const {
+	validateSession,
+	isAccountBanned,
+	isIpBanned,
+	getAccountData,
+	getUsernameById,
+	recordVisitedLocation,
+	getDailyQuestProgress,
+	recordDailyExplorationVisit,
+	recordDailyLocationPeak,
+	settleDailyQuestRewards,
+	saveCapture,
+	getCaptures,
+	deleteCapture,
+} = require('./database');
 const { optionalAuth } = require('./auth-routes');
 const { loadEmojis } = require("./emojis-load.js");
 const {
@@ -26,6 +39,11 @@ const { createFrameCaptureRouter } = require('./frame-captures');
 const { createPfpRouter } = require('./pfp-routes');
 const { ConnectionRegistry } = require('./connection-registry');
 const { createRateLimiter, clientIpFromRequest, DEFAULT_RATE_LIMITS } = require('./rate-limit');
+const {
+	getUtcDay,
+	createDailyTargets,
+	getNextExplorationLocation,
+} = require('./daily-quests');
 
 class MainServer {
 	gameservers;
@@ -40,9 +58,13 @@ class MainServer {
 	#frameBufferUploadDir;
 	#pfpUploadDir;
 	#gameNames;
+	#locationsByGame;
 	#app;
 	#emojisDir;
 	#emojisIndex;
+	#dailyQuestTimer;
+	#dailyTargets;
+	#dailyTargetsDay;
 	constructor (hostArgs) {
 		this.#clients = {};
 		this.gameservers = new Map();
@@ -54,7 +76,14 @@ class MainServer {
 			: path.resolve(__dirname, '../../pfp_uploads');
 		this.#emojisDir = path.resolve(hostArgs.emojisDir);
 		this.#gameNames = new Set();
+		this.#locationsByGame = new Map();
 		this.#refreshGameList();
+		this.#settleDailyQuestRewards();
+		this.#dailyQuestTimer = setInterval(() => {
+			this.#refreshDailyQuestPresence();
+			this.#settleDailyQuestRewards();
+		}, 60_000);
+		this.#dailyQuestTimer.unref?.();
 		this.#app = this.#buildExpressApp(hostArgs);
 
 		// How many connections one address may open per window, and how many may
@@ -111,11 +140,23 @@ class MainServer {
 	#refreshGameList() {
 		const gamesDir = path.join(this.#frontendPath, 'games');
 		const names = new Set();
+		const locations = new Map();
 		try {
 			if (fs.existsSync(gamesDir)) {
 				for (const entry of fs.readdirSync(gamesDir, { withFileTypes: true })) {
 					if (entry.isDirectory()) {
 						names.add(entry.name);
+						const gameLocations = new Set();
+						const gamePath = path.join(gamesDir, entry.name);
+						for (const filename of fs.readdirSync(gamePath)) {
+							const match = /^map(\d+)\.lmu$/i.exec(filename);
+							if (!match) continue;
+							const mapId = Number(match[1]);
+							if (Number.isInteger(mapId) && mapId > 0 && mapId <= 65535) {
+								gameLocations.add(mapId);
+							}
+						}
+						if (gameLocations.size) locations.set(entry.name, gameLocations);
 					}
 				}
 			}
@@ -123,6 +164,9 @@ class MainServer {
 			LogHelper.warn(`Could not read games directory: ${e.message}`);
 		}
 		this.#gameNames = names;
+		this.#locationsByGame = locations;
+		this.#dailyTargets = new Map();
+		this.#dailyTargetsDay = null;
 	}
 
 	#isValidGame(name) {
@@ -148,6 +192,114 @@ class MainServer {
 			counts.set(name, gs.clientsCount);
 		}
 		return Object.fromEntries(counts);
+	}
+
+	#getDailyTargets(gameId, day = getUtcDay()) {
+		if (this.#dailyTargetsDay !== day) {
+			this.#dailyTargets = new Map();
+			this.#dailyTargetsDay = day;
+		}
+		if (!this.#dailyTargets.has(gameId)) {
+			const locations = [...(this.#locationsByGame.get(gameId) ?? [])]
+				.map((mapId) => ({ gameId, mapId }));
+			this.#dailyTargets.set(gameId, createDailyTargets(day, locations, gameId));
+		}
+		return this.#dailyTargets.get(gameId);
+	}
+
+	#getMapStats(account) {
+		const stats = [];
+		for (const [gameId, mapIds] of this.#locationsByGame) {
+			if (!account.visitedLocationsByGame[gameId] && !account.playtimeByGame[gameId]) continue;
+			const totalLocations = mapIds.size;
+			const visitedLocations = Math.min(
+				totalLocations,
+				Number(account.visitedLocationsByGame[gameId]) || 0
+			);
+			stats.push({
+				gameId,
+				visitedLocations,
+				totalLocations,
+				explorationPercent: totalLocations
+					? Math.round((visitedLocations / totalLocations) * 1000) / 10
+					: 0,
+			});
+		}
+		return stats.sort((left, right) => left.gameId.localeCompare(right.gameId));
+	}
+
+	handleMapJoin(client, mapServer) {
+		if (!client.accountId || client.isBanned) return;
+		const gameId = mapServer.gameserver.name;
+		const mapId = mapServer.id;
+		if (this.#locationsByGame.get(gameId)?.has(mapId)) {
+			recordVisitedLocation(client.accountId, gameId, mapId);
+		}
+
+		const day = getUtcDay();
+		const targets = this.#getDailyTargets(gameId, day);
+		const progress = getDailyQuestProgress(client.accountId, day, gameId);
+		const target = getNextExplorationLocation(targets.exploration, progress.explorationCount);
+		if (target?.mapId === mapId) {
+			recordDailyExplorationVisit(client.accountId, day, gameId, progress.explorationCount);
+		}
+	}
+
+	handleMapOccupancyChange(mapServer) {
+		const day = getUtcDay();
+		const gameId = mapServer.gameserver.name;
+		const location = this.#getDailyTargets(gameId, day).location;
+		if (!location || location.mapId !== mapServer.id) {
+			return;
+		}
+		const present = Object.values(mapServer.clients).filter((client) => !client.isBanned);
+		const playerCount = new Set(present.map((client) =>
+			client.accountId ? `account:${client.accountId}` : `connection:${client.connectionId}`
+		)).size;
+		for (const client of present) {
+			if (client.accountId) recordDailyLocationPeak(client.accountId, day, gameId, playerCount);
+		}
+	}
+
+	#refreshDailyQuestPresence() {
+		for (const gameServer of this.gameservers.values()) {
+			for (const mapServer of gameServer.mapservers) {
+				if (mapServer) this.handleMapOccupancyChange(mapServer);
+			}
+		}
+	}
+
+	#getDailyQuestState(accountId, gameId) {
+		const day = getUtcDay();
+		const targets = this.#getDailyTargets(gameId, day);
+		if (accountId) this.#refreshDailyQuestPresence();
+		const progress = accountId
+			? getDailyQuestProgress(accountId, day, gameId)
+			: { explorationCount: 0, locationPeak: 0, locationPaid: false };
+		const user = accountId ? getAccountData(accountId) : null;
+		return {
+			day,
+			gameId,
+			seed: targets.seed,
+			scoreName: conf.server?.scoreDisplayName || 'Nekoin',
+			score: user?.score ?? null,
+			exploration: {
+				nextLocation: getNextExplorationLocation(
+					targets.exploration,
+					progress.explorationCount
+				),
+			},
+			dailyLocation: {
+				location: targets.location,
+				maxPlayers: progress.locationPeak,
+				reward: progress.locationPaid ? null : progress.locationPeak,
+				paid: progress.locationPaid,
+			},
+		};
+	}
+
+	#settleDailyQuestRewards() {
+		settleDailyQuestRewards(getUtcDay());
 	}
 
 	getOnlineAccountIds() {
@@ -245,6 +397,24 @@ class MainServer {
 		}
 		app.use(cookieParser());
 		app.use(express.json());
+		app.get('/api/users/:id', (req, res) => {
+			const account = getUsernameById(req.params.id);
+			if (!account) return res.status(404).json({ error: 'User not found' });
+			res.set('Cache-Control', 'no-cache, no-store, must-revalidate');
+			res.json({
+				...account,
+				scoreName: conf.server?.scoreDisplayName || 'Nekoin',
+				mapStatsByGame: this.#getMapStats(account),
+			});
+		});
+		app.get('/api/quests/daily', optionalAuth, (req, res) => {
+			const gameId = req.query.game;
+			if (typeof gameId !== 'string' || !this.#isValidGame(gameId)) {
+				return res.status(400).json({ error: 'Valid game ID required' });
+			}
+			res.set('Cache-Control', 'no-cache, no-store, must-revalidate');
+			res.json(this.#getDailyQuestState(req.auth?.accountId, gameId));
+		});
 		app.use('/api', authRoutes);
 		app.use('/api', createPfpRouter({
 			uploadDir: this.#pfpUploadDir,
@@ -611,6 +781,7 @@ class MainServer {
 
 	close(callback = () => {}) {
 		clearInterval(this.#keepAliveTimer);
+		clearInterval(this.#dailyQuestTimer);
 		for (const client of Object.values(this.#clients)) {
 			try { client.ws.terminate(); } catch (_) { /* already gone */ }
 		}
