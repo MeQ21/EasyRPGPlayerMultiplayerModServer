@@ -164,6 +164,25 @@ class MainServer {
 		return ids;
 	}
 
+	getOnlineGameByAccountId(accountId) {
+		return this.findClientByAccountId(accountId)?.game?.name ?? null;
+	}
+
+	getFriendLocation(requesterAccountId, friendAccountId, gameName) {
+		const requester = this.findClientByAccountId(requesterAccountId);
+		const friend = this.findClientByAccountId(friendAccountId);
+		if (
+			!requester ||
+			!friend ||
+			requester.game !== friend.game ||
+			requester.game.name !== gameName ||
+			!friend.friendLocation
+		) {
+			return null;
+		}
+		return friend.friendLocation;
+	}
+
 	findClientByConnectionId(connectionId) {
 		for (const gs of this.gameservers.values()) {
 			const client = gs.clients[connectionId];

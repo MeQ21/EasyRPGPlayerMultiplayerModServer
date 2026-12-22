@@ -4,7 +4,8 @@ const {
     createFriendRequest,
     respondFriendRequest,
     removeFriendship,
-    getUsernameById
+    getUsernameById,
+    areFriends
 } = require('./database');
 const { requireAuth } = require('./auth-routes');
 
@@ -21,15 +22,19 @@ function createFriendsRouter(mainserver) {
         return mainserver.getOnlineAccountIds();
     }
 
-    function toPublicEntry(accountId, onlineSet) {
+    function toPublicEntry(accountId, onlineSet, includeGame = false) {
         const id = String(accountId);
         const profile = getUsernameById(id);
-        return {
+        const entry = {
             id,
             name: profile?.username ?? null,
             accountType: profile?.accountType ?? null,
             online: onlineSet.has(id)
         };
+        if (includeGame && entry.online) {
+            entry.gameId = mainserver.getOnlineGameByAccountId(id);
+        }
+        return entry;
     }
 
     function sortOnlineFirst(entries) {
@@ -46,10 +51,29 @@ function createFriendsRouter(mainserver) {
         res.set('Pragma', 'no-cache');
         res.set('Expires', '0');
         res.json({
-            friends: sortOnlineFirst(lists.accepted.map((id) => toPublicEntry(id, onlineSet))),
+            friends: sortOnlineFirst(lists.accepted.map((id) => toPublicEntry(id, onlineSet, true))),
             outgoing: sortOnlineFirst(lists.outgoing.map((id) => toPublicEntry(id, onlineSet))),
             incoming: sortOnlineFirst(lists.incoming.map((id) => toPublicEntry(id, onlineSet)))
         });
+    });
+
+    router.get('/friends/:id/location', requireAuth, (req, res) => {
+        const friendId = String(req.params.id);
+        const gameId = req.query.game;
+        if (!/^\d+$/.test(friendId) || typeof gameId !== 'string' || !gameId) {
+            return res.status(400).json({ error: 'Invalid friend location request' });
+        }
+        if (!areFriends(req.auth.accountId, friendId)) {
+            return res.status(404).json({ error: 'Friend location is unavailable' });
+        }
+        const location = mainserver.getFriendLocation(req.auth.accountId, friendId, gameId);
+        if (!location) {
+            return res.status(404).json({ error: 'Friend location is unavailable' });
+        }
+        res.set('Cache-Control', 'no-cache, no-store, must-revalidate');
+        res.set('Pragma', 'no-cache');
+        res.set('Expires', '0');
+        res.json(location);
     });
 
     router.get('/users/:id/friends', (req, res) => {

@@ -30,6 +30,8 @@ const chatRelay = new ChatRelay(
 
 const MAX_DATA_BATCH_BYTES = 1024 * 1024;
 const MAX_DATA_BATCH_RECORDS = 0xffff;
+const FRIEND_LOCATION_SLOT = 1000;
+const FRIEND_LOCATION_PACKET_BYTES = 4;
 
 class MapServer {
 	clients;
@@ -58,6 +60,22 @@ class MapServer {
 
 	processDataPacket(client, packet) {
 		if(client.isBanned) return;
+		if(packet.slot === FRIEND_LOCATION_SLOT) {
+			if (
+				!client.accountId ||
+				!client.map ||
+				packet.data.length !== FRIEND_LOCATION_PACKET_BYTES
+			) {
+				return;
+			}
+			const x = packet.data.readUInt16LE(0);
+			const y = packet.data.readUInt16LE(2);
+			if (x > 511 || y > 511) {
+				return;
+			}
+			client.friendLocation = { mapId: client.map.id, x, y };
+			return;
+		}
 		if(packet.slot > config.rules.mdata.maxSlot)
 		{
 			LogHelper.warn(`Client ${client.connectionId} send data with slot id to lange, max allowed is ${config.rules.mdata.maxSlot} received is ${packet.slot}`);	
