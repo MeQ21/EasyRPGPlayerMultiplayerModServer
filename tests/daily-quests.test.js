@@ -51,6 +51,7 @@ const {
 } = require('../server/database');
 const {
 	createDailyTargets,
+	getEligibleMapIds,
 	getNextExplorationLocation,
 } = require('../server/daily-quests');
 
@@ -82,6 +83,22 @@ test('daily targets are shared for a day and rotate on the next day', () => {
 	assert.deepEqual(
 		getNextExplorationLocation(first.exploration, first.exploration.length),
 		first.exploration[0]
+	);
+});
+
+test('daily quest targets exclude unnamed and explicitly excluded maps', () => {
+	assert.deepEqual(
+		getEligibleMapIds(
+			[1, 2, 3, 4],
+			{
+				1: { name: 'Named map' },
+				2: { name: '' },
+				3: { name: '   ' },
+				4: { name: 'Excluded map' },
+			},
+			[4]
+		),
+		[1]
 	);
 });
 

@@ -111,7 +111,7 @@ does not have to be unique.
 | `GET /api/auth/me` | Current account profile (includes `score`, `playtimeTotal`, `playtimeByGame`). |
 | `GET /api/users/<id>` | Public profile (includes score and per-game visited-location/exploration statistics). |
 | `POST /api/account/playtime` | Add playtime. Body: `{ "gameId": "...", "seconds": 120 }`. Accumulates the total and the per-game breakdown. |
-| `GET /api/quests/daily` | Today's shared destinations and the signed-in account's daily quest progress. |
+| `GET /api/quests/daily?game=<game-id>` | Today's destinations and the signed-in account's daily quest progress for that game. |
 | `POST /api/auth/guest/recover` | Legacy: refresh/load a guest by UUID (kept for older clients). |
 
 Playtime is stored per account (total plus a per-game breakdown). Because it is
@@ -126,6 +126,17 @@ three; the first three destinations each award one point, for a daily cap of
 three exploration points.
 The daily-location reward is the largest group the player was in at once and
 is credited after the UTC day ends.
+
+Daily quest destinations use only maps with a non-empty name in each game's
+`maps.json`. To exclude extra maps from a game's quests, add
+`games/<game-id>/daily-quest-exclusions.json` with an `excludeMapIds` array:
+
+```json
+{
+  "excludeMapIds": [1, 25, 300]
+}
+```
+Restart the server after changing this file.
 
 The guest UUID is **private**: it is only returned by `/api/auth/me` (your own
 session) and is never included in the public `/api/users/<id>` profile.

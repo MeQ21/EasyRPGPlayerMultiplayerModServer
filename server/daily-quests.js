@@ -40,6 +40,15 @@ function createDailyTargets(day, locations, gameId = '') {
 	return { seed, exploration, location };
 }
 
+function getEligibleMapIds(mapIds, mapMetadata, excludedMapIds = []) {
+	const excluded = new Set(excludedMapIds);
+	return mapIds.filter((mapId) =>
+		!excluded.has(mapId) &&
+		typeof mapMetadata?.[mapId]?.name === 'string' &&
+		mapMetadata[mapId].name.trim().length > 0
+	);
+}
+
 function getNextExplorationLocation(exploration, completedCount) {
 	if (!Array.isArray(exploration) || !exploration.length ||
 		!Number.isSafeInteger(completedCount) || completedCount < 0) {
@@ -52,5 +61,6 @@ module.exports = {
 	DAILY_EXPLORATION_REWARD_LIMIT,
 	getUtcDay,
 	createDailyTargets,
+	getEligibleMapIds,
 	getNextExplorationLocation,
 };
