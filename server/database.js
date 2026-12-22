@@ -9,6 +9,7 @@ const {
     normalizeMaxSecondsPerRequest,
     DEFAULT_RATE_LIMITS,
 } = require('./rate-limit');
+const { DAILY_EXPLORATION_REWARD_LIMIT } = require('./daily-quests');
 
 // AUTH_DB_PATH lets tests (and anybody else) use a database of their own
 const DB_PATH = process.env.AUTH_DB_PATH
@@ -60,6 +61,28 @@ function initializeSchema() {
             items TEXT DEFAULT '{}',
             progress TEXT DEFAULT '{}',
             custom_data TEXT DEFAULT '{}',
+            score INTEGER NOT NULL DEFAULT 0,
+            FOREIGN KEY (account_id) REFERENCES accounts(id) ON DELETE CASCADE
+        );
+
+        CREATE TABLE IF NOT EXISTS visited_locations (
+            account_id TEXT NOT NULL,
+            game_id TEXT NOT NULL,
+            map_id INTEGER NOT NULL,
+            first_visited_at INTEGER NOT NULL,
+            PRIMARY KEY (account_id, game_id, map_id),
+            FOREIGN KEY (account_id) REFERENCES accounts(id) ON DELETE CASCADE
+        );
+
+        CREATE TABLE IF NOT EXISTS daily_quest_progress (
+            account_id TEXT NOT NULL,
+            day TEXT NOT NULL,
+            game_id TEXT NOT NULL,
+            exploration_count INTEGER NOT NULL DEFAULT 0,
+            exploration_reward_count INTEGER NOT NULL DEFAULT 0,
+            location_peak INTEGER NOT NULL DEFAULT 0,
+            location_paid INTEGER NOT NULL DEFAULT 0,
+            PRIMARY KEY (account_id, day, game_id),
             FOREIGN KEY (account_id) REFERENCES accounts(id) ON DELETE CASCADE
         );
 
@@ -168,6 +191,60 @@ function ensurePlaytimeColumns() {
     }
 }
 
+function ensureScoreColumn() {
+    const columns = db.prepare('PRAGMA table_info(account_data)').all();
+    if (!columns.some((column) => column.name === 'score')) {
+        db.exec('ALTER TABLE account_data ADD COLUMN score INTEGER NOT NULL DEFAULT 0');
+    }
+}
+
+function ensureDailyQuestGameColumn() {
+    const columns = db.prepare('PRAGMA table_info(daily_quest_progress)').all();
+    const names = columns.map((column) => column.name);
+    if (!names.includes('game_id')) {
+        const rewardCount = names.includes('exploration_reward_count')
+            ? 'exploration_reward_count'
+            : 'MIN(exploration_count, 3)';
+        db.transaction(() => {
+            db.exec('ALTER TABLE daily_quest_progress RENAME TO daily_quest_progress_legacy');
+            db.exec(`
+                CREATE TABLE daily_quest_progress (
+                    account_id TEXT NOT NULL,
+                    day TEXT NOT NULL,
+                    game_id TEXT NOT NULL,
+                    exploration_count INTEGER NOT NULL DEFAULT 0,
+                    exploration_reward_count INTEGER NOT NULL DEFAULT 0,
+                    location_peak INTEGER NOT NULL DEFAULT 0,
+                    location_paid INTEGER NOT NULL DEFAULT 0,
+                    PRIMARY KEY (account_id, day, game_id),
+                    FOREIGN KEY (account_id) REFERENCES accounts(id) ON DELETE CASCADE
+                )
+            `);
+            db.exec(`
+                INSERT INTO daily_quest_progress (
+                    account_id, day, game_id, exploration_count, exploration_reward_count,
+                    location_peak, location_paid
+                )
+                SELECT account_id, day, '__legacy__', exploration_count, ${rewardCount},
+                       location_peak, location_paid
+                FROM daily_quest_progress_legacy
+            `);
+            db.exec('DROP TABLE daily_quest_progress_legacy');
+        })();
+    }
+}
+
+function ensureDailyExplorationRewardColumn() {
+    const columns = db.prepare('PRAGMA table_info(daily_quest_progress)').all();
+    if (!columns.some((column) => column.name === 'exploration_reward_count')) {
+        db.exec('ALTER TABLE daily_quest_progress ADD COLUMN exploration_reward_count INTEGER NOT NULL DEFAULT 0');
+        db.exec(`
+            UPDATE daily_quest_progress
+            SET exploration_reward_count = MIN(exploration_count, ${DAILY_EXPLORATION_REWARD_LIMIT})
+        `);
+    }
+}
+
 function ensureRoleColumn() {
     const columns = db.prepare('PRAGMA table_info(accounts)').all();
     if (!columns.some((column) => column.name === 'role')) {
@@ -201,6 +278,9 @@ function assertCurrentAccountIds() {
 initializeSchema();
 ensureGuestNameColumn();
 ensurePlaytimeColumns();
+ensureScoreColumn();
+ensureDailyQuestGameColumn();
+ensureDailyExplorationRewardColumn();
 ensureRoleColumn();
 ensurePfpColumns();
 assertCurrentAccountIds();
@@ -381,7 +461,8 @@ function getUsernameById(accountId) {
     }
 
     const query = `
-        SELECT a.id, a.username, a.guest_name, a.account_type, a.role, a.pfp_file, a.pfp_updated_at, d.playtime_total, d.playtime_by_game
+        SELECT a.id, a.username, a.guest_name, a.account_type, a.role, a.pfp_file, a.pfp_updated_at,
+               d.playtime_total, d.playtime_by_game, d.score
         FROM accounts a
         LEFT JOIN account_data d ON d.account_id = a.id
         WHERE a.id = ?
@@ -396,6 +477,8 @@ function getUsernameById(accountId) {
         role: account.role,
         playtimeTotal: Number(account.playtime_total) || 0,
         playtimeByGame: parsePlaytimeByGame(account.playtime_by_game),
+        score: Number(account.score) || 0,
+        visitedLocationsByGame: getVisitedLocationsByGame(id),
         pfpUrl: formatPfpUrl(account.id.toString(), account.pfp_file, account.pfp_updated_at)
     };
 }
@@ -584,9 +667,114 @@ function getAccountData(accountId) {
         items: JSON.parse(data.items || '{}'),
         progress: JSON.parse(data.progress || '{}'),
         customData: JSON.parse(data.custom_data || '{}'),
+        score: Number(data.score) || 0,
         playtimeTotal: Number(data.playtime_total) || 0,
         playtimeByGame: JSON.parse(data.playtime_by_game || '{}')
     };
+}
+
+function getVisitedLocationsByGame(accountId) {
+    const rows = db.prepare(`
+        SELECT game_id, COUNT(*) AS count
+        FROM visited_locations
+        WHERE account_id = ?
+        GROUP BY game_id
+    `).all(accountId.toString());
+    return Object.fromEntries(rows.map((row) => [row.game_id, Number(row.count) || 0]));
+}
+
+function recordVisitedLocation(accountId, gameId, mapId) {
+    const id = accountId.toString();
+    if (!/^\d+$/.test(id) || typeof gameId !== 'string' || !gameId ||
+        !Number.isInteger(mapId) || mapId < 1 || mapId > 65535) {
+        return false;
+    }
+    return db.prepare(`
+        INSERT OR IGNORE INTO visited_locations (account_id, game_id, map_id, first_visited_at)
+        VALUES (?, ?, ?, ?)
+    `).run(id, gameId, mapId, now()).changes > 0;
+}
+
+function getDailyQuestProgress(accountId, day, gameId) {
+    const id = accountId.toString();
+    db.prepare(`
+        INSERT OR IGNORE INTO daily_quest_progress (account_id, day, game_id)
+        VALUES (?, ?, ?)
+    `).run(id, day, gameId);
+    const row = db.prepare(`
+        SELECT exploration_count AS explorationCount, exploration_reward_count AS explorationRewardCount,
+               location_peak AS locationPeak, location_paid AS locationPaid
+        FROM daily_quest_progress
+        WHERE account_id = ? AND day = ? AND game_id = ?
+    `).get(id, day, gameId);
+    return {
+        explorationCount: Number(row.explorationCount) || 0,
+        explorationRewardCount: Number(row.explorationRewardCount) || 0,
+        locationPeak: Number(row.locationPeak) || 0,
+        locationPaid: Boolean(row.locationPaid)
+    };
+}
+
+function recordDailyExplorationVisit(accountId, day, gameId, targetIndex) {
+    const id = accountId.toString();
+    if (!/^\d+$/.test(id) || typeof gameId !== 'string' || !gameId ||
+        !Number.isSafeInteger(targetIndex) || targetIndex < 0) {
+        return false;
+    }
+    return db.transaction(() => {
+        db.prepare('INSERT OR IGNORE INTO account_data (account_id) VALUES (?)').run(id);
+        db.prepare(`
+            INSERT OR IGNORE INTO daily_quest_progress (account_id, day, game_id)
+            VALUES (?, ?, ?)
+        `).run(id, day, gameId);
+        const progress = db.prepare(`
+            SELECT exploration_count, exploration_reward_count
+            FROM daily_quest_progress WHERE account_id = ? AND day = ? AND game_id = ?
+        `).get(id, day, gameId);
+        if (progress.exploration_count !== targetIndex) return false;
+        const earnsReward = progress.exploration_reward_count < DAILY_EXPLORATION_REWARD_LIMIT;
+        db.prepare(`
+            UPDATE daily_quest_progress
+            SET exploration_count = exploration_count + 1,
+                exploration_reward_count = exploration_reward_count + ?
+            WHERE account_id = ? AND day = ? AND game_id = ?
+        `).run(earnsReward ? 1 : 0, id, day, gameId);
+        if (earnsReward) {
+            db.prepare('UPDATE account_data SET score = score + 1 WHERE account_id = ?').run(id);
+        }
+        return true;
+    })();
+}
+
+function recordDailyLocationPeak(accountId, day, gameId, playerCount) {
+    const id = accountId.toString();
+    if (!/^\d+$/.test(id) || typeof gameId !== 'string' || !gameId ||
+        !Number.isInteger(playerCount) || playerCount < 1) return;
+    db.prepare(`
+        INSERT INTO daily_quest_progress (account_id, day, game_id, location_peak)
+        VALUES (?, ?, ?, ?)
+        ON CONFLICT(account_id, day, game_id) DO UPDATE SET location_peak = MAX(location_peak, excluded.location_peak)
+    `).run(id, day, gameId, playerCount);
+}
+
+function settleDailyQuestRewards(currentDay) {
+    return db.transaction(() => {
+        const unpaid = db.prepare(`
+            SELECT account_id, day, location_peak
+            FROM daily_quest_progress
+            WHERE day < ? AND location_paid = 0
+        `).all(currentDay);
+        const addScore = db.prepare('UPDATE account_data SET score = score + ? WHERE account_id = ?');
+        for (const row of unpaid) {
+            if (row.location_peak > 0) {
+                db.prepare('INSERT OR IGNORE INTO account_data (account_id) VALUES (?)').run(row.account_id);
+                addScore.run(row.location_peak, row.account_id);
+            }
+        }
+        db.prepare('UPDATE daily_quest_progress SET location_paid = 1 WHERE day < ? AND location_paid = 0')
+            .run(currentDay);
+        return unpaid.filter((row) => row.location_peak > 0).length;
+    })();
 }
 
 // Playtime is reported by the client, so a forged report must not be able to credit
@@ -1210,6 +1398,12 @@ module.exports = {
     getAccountData,
     setAccountData,
     addPlaytime,
+    getVisitedLocationsByGame,
+    recordVisitedLocation,
+    getDailyQuestProgress,
+    recordDailyExplorationVisit,
+    recordDailyLocationPeak,
+    settleDailyQuestRewards,
     cleanupExpiredGuests,
     getGuestAccountTtlDays,
     getFriendships,

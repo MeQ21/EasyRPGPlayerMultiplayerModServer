@@ -119,6 +119,7 @@ class MClient {
 		} else {
 			this.#map.clientUnbanned(this);
 		}
+		this.#server.handleMapOccupancyChange?.(this.#map);
 	}
 
 	// Room the receiver is in, written at the end of connect/inmap/disconnect

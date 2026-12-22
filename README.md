@@ -108,14 +108,24 @@ does not have to be unique.
 | `POST /api/auth/register` | Create a registered account. Body: `{ "username", "password", "guestUuid?" }`. If `guestUuid` is supplied that guest is converted; otherwise a brand-new account is created. |
 | `POST /api/auth/login` | Log in with `{ "username", "password" }`. |
 | `POST /api/auth/logout` | Clear the current session. |
-| `GET /api/auth/me` | Current account profile (includes `playtimeTotal`, `playtimeByGame`). |
+| `GET /api/auth/me` | Current account profile (includes `score`, `playtimeTotal`, `playtimeByGame`). |
+| `GET /api/users/<id>` | Public profile (includes score and per-game visited-location/exploration statistics). |
 | `POST /api/account/playtime` | Add playtime. Body: `{ "gameId": "...", "seconds": 120 }`. Accumulates the total and the per-game breakdown. |
+| `GET /api/quests/daily` | Today's shared destinations and the signed-in account's daily quest progress. |
 | `POST /api/auth/guest/recover` | Legacy: refresh/load a guest by UUID (kept for older clients). |
 
 Playtime is stored per account (total plus a per-game breakdown). Because it is
 keyed by account id, it is preserved automatically when a guest is converted
 into a registered account. The total and per-game breakdown are exposed on
 public profiles.
+
+Scores are shown as **Nekoin** by default. Change `server.scoreDisplayName` in
+`conf/conf.json` or `conf/conf.local.json` to customize the display name. Daily
+exploration advances through shared map destinations without stopping after
+three; the first three destinations each award one point, for a daily cap of
+three exploration points.
+The daily-location reward is the largest group the player was in at once and
+is credited after the UTC day ends.
 
 The guest UUID is **private**: it is only returned by `/api/auth/me` (your own
 session) and is never included in the public `/api/users/<id>` profile.
