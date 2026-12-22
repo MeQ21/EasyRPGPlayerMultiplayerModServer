@@ -30,20 +30,20 @@ function shuffleLocations(locations, seed) {
 	return result;
 }
 
-function createDailyTargets(day, locations, gameId = '') {
+function createDailyTargets(day, locations, gameId = '', excludedMapIds = []) {
 	const seed = crypto.createHash('sha256')
 		.update(`daily-quests:${day}:${gameId}`)
 		.digest('hex')
 		.slice(0, 16);
-	const exploration = shuffleLocations(locations, seed);
-	const location = shuffleLocations(locations, `${seed}:location`)[0] ?? null;
+	const excluded = new Set(excludedMapIds);
+	const availableLocations = locations.filter(({ mapId }) => !excluded.has(mapId));
+	const exploration = shuffleLocations(availableLocations, seed);
+	const location = shuffleLocations(availableLocations, `${seed}:location`)[0] ?? null;
 	return { seed, exploration, location };
 }
 
-function getEligibleMapIds(mapIds, mapMetadata, excludedMapIds = []) {
-	const excluded = new Set(excludedMapIds);
+function getEligibleMapIds(mapIds, mapMetadata) {
 	return mapIds.filter((mapId) =>
-		!excluded.has(mapId) &&
 		typeof mapMetadata?.[mapId]?.name === 'string' &&
 		mapMetadata[mapId].name.trim().length > 0
 	);

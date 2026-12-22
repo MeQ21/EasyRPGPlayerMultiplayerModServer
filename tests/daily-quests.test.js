@@ -86,7 +86,24 @@ test('daily targets are shared for a day and rotate on the next day', () => {
 	);
 });
 
-test('daily quest targets exclude unnamed and explicitly excluded maps', () => {
+test('daily targets reroll an excluded location and omit excluded maps from exploration', () => {
+	const locations = Array.from({ length: 8 }, (_, index) => ({
+		gameId,
+		mapId: index + 1,
+	}));
+	const initial = createDailyTargets(day, locations, gameId);
+	const excludedMapId = initial.location.mapId;
+	const rerolled = createDailyTargets(day, locations, gameId, [excludedMapId]);
+
+	assert.notEqual(rerolled.location.mapId, excludedMapId);
+	assert.ok(rerolled.exploration.every((location) => location.mapId !== excludedMapId));
+	assert.deepEqual(
+		rerolled,
+		createDailyTargets(day, locations, gameId, [excludedMapId])
+	);
+});
+
+test('daily quest targets exclude unnamed maps', () => {
 	assert.deepEqual(
 		getEligibleMapIds(
 			[1, 2, 3, 4],
@@ -95,10 +112,9 @@ test('daily quest targets exclude unnamed and explicitly excluded maps', () => {
 				2: { name: '' },
 				3: { name: '   ' },
 				4: { name: 'Excluded map' },
-			},
-			[4]
+			}
 		),
-		[1]
+		[1, 4]
 	);
 });
 

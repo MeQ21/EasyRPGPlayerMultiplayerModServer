@@ -61,6 +61,7 @@ class MainServer {
 	#gameNames;
 	#locationsByGame;
 	#questLocationsByGame;
+	#excludedQuestMapIds;
 	#app;
 	#emojisDir;
 	#emojisIndex;
@@ -80,6 +81,7 @@ class MainServer {
 		this.#gameNames = new Set();
 		this.#locationsByGame = new Map();
 		this.#questLocationsByGame = new Map();
+		this.#excludedQuestMapIds = new Map();
 		this.#refreshGameList();
 		this.#settleDailyQuestRewards();
 		this.#dailyQuestTimer = setInterval(() => {
@@ -145,6 +147,7 @@ class MainServer {
 		const names = new Set();
 		const locations = new Map();
 		const questLocations = new Map();
+		const excludedQuestMapIds = new Map();
 		try {
 			if (fs.existsSync(gamesDir)) {
 				for (const entry of fs.readdirSync(gamesDir, { withFileTypes: true })) {
@@ -193,8 +196,9 @@ class MainServer {
 							LogHelper.warn(`Could not load quest exclusions for ${entry.name}: ${error.message}`);
 						}
 						questLocations.set(entry.name, new Set(
-							getEligibleMapIds([...gameLocations], mapMetadata, excludedMapIds)
+							getEligibleMapIds([...gameLocations], mapMetadata)
 						));
+						excludedQuestMapIds.set(entry.name, new Set(excludedMapIds));
 					}
 				}
 			}
@@ -204,6 +208,7 @@ class MainServer {
 		this.#gameNames = names;
 		this.#locationsByGame = locations;
 		this.#questLocationsByGame = questLocations;
+		this.#excludedQuestMapIds = excludedQuestMapIds;
 		this.#dailyTargets = new Map();
 		this.#dailyTargetsDay = null;
 	}
@@ -241,7 +246,11 @@ class MainServer {
 		if (!this.#dailyTargets.has(gameId)) {
 			const locations = [...(this.#questLocationsByGame.get(gameId) ?? [])]
 				.map((mapId) => ({ gameId, mapId }));
-			this.#dailyTargets.set(gameId, createDailyTargets(day, locations, gameId));
+			const excludedMapIds = [...(this.#excludedQuestMapIds.get(gameId) ?? [])];
+			this.#dailyTargets.set(
+				gameId,
+				createDailyTargets(day, locations, gameId, excludedMapIds)
+			);
 		}
 		return this.#dailyTargets.get(gameId);
 	}
