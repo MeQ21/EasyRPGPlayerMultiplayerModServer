@@ -35,6 +35,7 @@ const {
 	getCustomCharsets,
 } = require('./custom-charsets');
 const selectGamePage = require('./game-page');
+const { createPlayerAssetsRouter } = require('./player-assets');
 const { createFrameCaptureRouter } = require('./frame-captures');
 const { createPfpRouter } = require('./pfp-routes');
 const { ConnectionRegistry } = require('./connection-registry');
@@ -716,6 +717,9 @@ class MainServer {
 			}
 			res.status(404).type('text/plain').send('Game not found');
 		});
+
+		// Versioned EasyRPG player assets (must run before express.static).
+		app.use(createPlayerAssetsRouter(this.#frontendPath));
 
 		// Static files: express.static handles index.html at / and everything else.
 		app.use(express.static(this.#frontendPath));
