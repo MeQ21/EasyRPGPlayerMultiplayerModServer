@@ -332,6 +332,7 @@ class MainServer {
 			scoreName: conf.server?.scoreDisplayName || 'Nekoin',
 			score: user?.score ?? null,
 			exploration: {
+				visitedCount: progress.explorationCount,
 				nextLocation: getNextExplorationLocation(
 					targets.exploration,
 					progress.explorationCount
