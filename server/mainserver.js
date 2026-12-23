@@ -150,7 +150,7 @@ class MainServer {
 		try {
 			if (fs.existsSync(gamesDir)) {
 				for (const entry of fs.readdirSync(gamesDir, { withFileTypes: true })) {
-					if (entry.isDirectory()) {
+					if (entry.isDirectory() || entry.isSymbolicLink()) {
 						names.add(entry.name);
 						const gameLocations = new Set();
 						const gamePath = path.join(gamesDir, entry.name);
@@ -807,8 +807,7 @@ class MainServer {
 		const token = tokenBytes.toString('utf8');
 		const session = token ? validateSession(token) : null;
 		if (token && !session) {
-			LogHelper.warn(`Rejected invalid auth update from client ${client.connectionId}`);
-			return;
+			LogHelper.warn(`Invalid auth update from client ${client.connectionId}`);
 		}
 
 		const nextAccountId = session?.accountId ?? null;
