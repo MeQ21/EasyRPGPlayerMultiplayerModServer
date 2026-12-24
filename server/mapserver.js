@@ -262,6 +262,24 @@ class MapServer {
 		}
 	}
 
+	clientIdentityChanging(client) {
+		for (let c in this.clients) {
+			const other = this.clients[c];
+			if (other !== client) {
+				other.sendDisconnectPacket(client);
+			}
+		}
+	}
+
+	clientIdentityChanged(client) {
+		for (let c in this.clients) {
+			const other = this.clients[c];
+			if (other === client) continue;
+			other.sendConnectPacket(client);
+			other.sendMDataPackets(client.mdata.getFull());
+		}
+	}
+
 	// A client banned while already in the map stays in `clients` so it keeps
 	// receiving packets from the other players; only its visibility to them
 	// is removed (disconnect announcement + NPC state), mirroring a client

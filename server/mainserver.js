@@ -47,6 +47,8 @@ const {
 	getNextExplorationLocation,
 } = require('./daily-quests');
 
+const MAX_AUTH_TOKEN_BYTES = 4096;
+
 class MainServer {
 	gameservers;
 	#clients;
@@ -152,7 +154,7 @@ class MainServer {
 		try {
 			if (fs.existsSync(gamesDir)) {
 				for (const entry of fs.readdirSync(gamesDir, { withFileTypes: true })) {
-					if (entry.isDirectory()) {
+					if (entry.isDirectory() || entry.isSymbolicLink()) {
 						names.add(entry.name);
 						const gameLocations = new Set();
 						const gamePath = path.join(gamesDir, entry.name);
@@ -800,10 +802,43 @@ class MainServer {
 			    if(client.map)
 			        client.map.processPacket(client, data.slice(1));
 			break;
+			case 2:
+				this.#onAuthUpdatePacket(client, data);
+			break;
 			default:
 			    
 			break;
 		}
+	}
+
+	#onAuthUpdatePacket(client, data) {
+		const tokenBytes = data.subarray(1);
+		if (tokenBytes.length > MAX_AUTH_TOKEN_BYTES) {
+			LogHelper.warn(`Rejected oversized auth update from client ${client.connectionId}`);
+			return;
+		}
+
+		const token = tokenBytes.toString('utf8');
+		const session = token ? validateSession(token) : null;
+		if (token && !session) {
+			LogHelper.warn(`Invalid auth update from client ${client.connectionId}`);
+		}
+
+		const nextAccountId = session?.accountId ?? null;
+		const accountChanged = nextAccountId !== client.accountId;
+		if (accountChanged) {
+			this.#connections.unregister(client);
+		}
+
+		client.updateAuthSession(session);
+
+		if (accountChanged) {
+			this.#connections.register(client);
+		}
+
+		LogHelper.log(
+			`Updated WebSocket identity: connectionId=${client.connectionId}, accountId=${client.accountId || 'anonymous'}`
+		);
 	}
 
 	onMapPacket(client, data) {
