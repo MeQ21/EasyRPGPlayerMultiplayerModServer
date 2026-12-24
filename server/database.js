@@ -146,6 +146,22 @@ function initializeSchema() {
             FOREIGN KEY (account_id) REFERENCES accounts(id) ON DELETE CASCADE
         );
 
+        -- Sprite tools sent to the chat (see sprite-shares in auth-routes.js): a copy of the
+        -- item as it was when it was sent, so whoever sees the message can add it to their own.
+        -- Not tied to the account, so a message keeps working after a guest account is gone.
+        CREATE TABLE IF NOT EXISTS sprite_shares (
+            id TEXT PRIMARY KEY,
+            account_id TEXT NOT NULL,
+            game_id TEXT NOT NULL,
+            kind TEXT NOT NULL,
+            item TEXT NOT NULL,
+            digest TEXT NOT NULL,
+            created_at INTEGER NOT NULL
+        );
+
+        CREATE UNIQUE INDEX IF NOT EXISTS idx_sprite_shares_digest ON sprite_shares(account_id, game_id, digest);
+        CREATE INDEX IF NOT EXISTS idx_sprite_shares_created ON sprite_shares(created_at);
+
         CREATE TABLE IF NOT EXISTS banned_users (
             id INTEGER PRIMARY KEY,
             account_id TEXT NOT NULL UNIQUE,
@@ -1237,6 +1253,76 @@ function setSpriteToolData(accountId, gameId, kind, items, baseVersion = null) {
     return save();
 }
 
+const SPRITE_SHARE_ID_LENGTH = 14;
+const SPRITE_SHARE_ID_ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789';
+// Chat messages are not kept, so a shared item is not needed for long after it was sent
+const SPRITE_SHARE_TTL_MS = 30 * 24 * 60 * 60 * 1000;
+
+function createSpriteShareId() {
+    let id = '';
+    while (id.length < SPRITE_SHARE_ID_LENGTH) {
+        for (const byte of crypto.randomBytes(SPRITE_SHARE_ID_LENGTH * 2)) {
+            // 248 = 4 * 62: the bytes above it are skipped so that no character is more likely than another
+            if (byte < 248 && id.length < SPRITE_SHARE_ID_LENGTH) {
+                id += SPRITE_SHARE_ID_ALPHABET[byte % SPRITE_SHARE_ID_ALPHABET.length];
+            }
+        }
+    }
+    return id;
+}
+
+/**
+ * Keeps a copy of a sprite tool that a player sends to the chat and gives it an id. The item
+ * must have been through sprite-data-validator.js (validateSpriteShare). Sending the same item
+ * again gives the same id.
+ *
+ * @returns {{id: string}}
+ */
+function createSpriteShare(accountId, gameId, kind, item) {
+    const account = accountId.toString();
+    if (!/^\d+$/.test(account) || !gameId || !kind) {
+        throw new Error('Invalid sprite share arguments');
+    }
+    const json = JSON.stringify(item);
+    const digest = crypto.createHash('sha256').update(`${kind}\n${json}`).digest('hex');
+    const create = db.transaction(() => {
+        const time = now();
+        db.prepare('DELETE FROM sprite_shares WHERE created_at < ?').run(time - SPRITE_SHARE_TTL_MS);
+        const existing = db.prepare(`
+            SELECT id FROM sprite_shares WHERE account_id = ? AND game_id = ? AND digest = ?
+        `).get(account, String(gameId), digest);
+        if (existing) {
+            // Sent again: it lasts from now
+            db.prepare('UPDATE sprite_shares SET created_at = ? WHERE id = ?').run(time, existing.id);
+            return { id: existing.id };
+        }
+        let id = createSpriteShareId();
+        while (db.prepare('SELECT 1 FROM sprite_shares WHERE id = ?').get(id)) {
+            id = createSpriteShareId();
+        }
+        db.prepare(`
+            INSERT INTO sprite_shares (id, account_id, game_id, kind, item, digest, created_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?)
+        `).run(id, account, String(gameId), String(kind), json, digest, time);
+        return { id };
+    });
+    return create();
+}
+
+/** A shared sprite tool by its id: {id, gameId, kind, item, createdAt}, or null. */
+function getSpriteShare(id) {
+    if (typeof id !== 'string' || !/^[A-Za-z0-9]{14}$/.test(id)) return null;
+    const row = db.prepare(`
+        SELECT id, game_id, kind, item, created_at FROM sprite_shares WHERE id = ? AND created_at >= ?
+    `).get(id, now() - SPRITE_SHARE_TTL_MS);
+    if (!row) return null;
+    try {
+        return { id: row.id, gameId: row.game_id, kind: row.kind, item: JSON.parse(row.item), createdAt: row.created_at };
+    } catch {
+        return null;
+    }
+}
+
 function isAccountBanned(accountId) {
     const id = accountId.toString();
     const row = db.prepare('SELECT expires_at FROM banned_users WHERE account_id = ?').get(id);
@@ -1422,6 +1508,8 @@ module.exports = {
     removeSpriteFavorite,
     getSpriteToolData,
     setSpriteToolData,
+    createSpriteShare,
+    getSpriteShare,
     isAccountBanned,
     isIpBanned,
     banAccount,

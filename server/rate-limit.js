@@ -19,6 +19,7 @@ const DEFAULT_RATE_LIMITS = {
 	guest: { max: 30, windowSeconds: 3600 },
 	websocket: { max: 30, windowSeconds: 60 },
 	playtime: { max: 10, windowSeconds: 60 },
+	spriteShare: { max: 20, windowSeconds: 60 },
 };
 
 // The frontend playtime tracker flushes roughly every 30 seconds of visible play

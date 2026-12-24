@@ -21,12 +21,14 @@ const {
     cleanupExpiredGuests,
     getGuestAccountTtlDays,
     getSpriteFavorites,
+    createSpriteShare,
+    getSpriteShare,
     addSpriteFavorite,
     removeSpriteFavorite,
     getSpriteToolData,
     setSpriteToolData
 } = require('./database');
-const { KINDS, isGameId, validateSpriteData } = require('./sprite-data-validator');
+const { KINDS, isGameId, validateSpriteData, validateSpriteShare } = require('./sprite-data-validator');
 const config = require('../conf/conf');
 const {
     createRateLimiter,
@@ -94,6 +96,7 @@ function createAuthRouter(options = {}) {
         register: createRateLimiter(rateLimitConfig.register, DEFAULT_RATE_LIMITS.register, now),
         guest: createRateLimiter(rateLimitConfig.guest, DEFAULT_RATE_LIMITS.guest, now),
         playtime: createRateLimiter(rateLimitConfig.playtime, DEFAULT_RATE_LIMITS.playtime, now),
+        spriteShare: createRateLimiter(rateLimitConfig.spriteShare, DEFAULT_RATE_LIMITS.spriteShare, now),
     };
     const playtimeMaxSeconds = normalizeMaxSecondsPerRequest(rateLimitConfig.playtime?.maxSecondsPerRequest);
     const router = express.Router();
@@ -437,6 +440,38 @@ function createAuthRouter(options = {}) {
             return res.status(409).json({ error: 'Changed on another device', ...saved.conflict });
         }
         res.json({ updatedAt: saved.updatedAt });
+    });
+
+    // A sprite tool sent to the chat (a favorite sprite, a frame set, an override or a pack):
+    // a copy is kept and gets an id, the chat message carries the id, and whoever sees the
+    // message can read the copy to add it to their own.
+    router.post('/sprite-shares', requireAuth, (req, res) => {
+        const result = limiters.spriteShare.tryAcquire(String(req.auth.accountId));
+        if (!result.allowed) {
+            return rejectTooMany(res, result, 'Too many items sent, try again later');
+        }
+        const { gameId, kind, item } = req.body || {};
+        if (!isGameId(gameId)) {
+            return res.status(400).json({ error: 'gameId required' });
+        }
+        const checked = validateSpriteShare(kind, item);
+        if (!checked.ok) {
+            return res.status(400).json({ error: checked.error });
+        }
+        try {
+            res.json(createSpriteShare(req.auth.accountId, gameId, kind, checked.item));
+        } catch (error) {
+            console.error('Sprite share error:', error);
+            res.status(500).json({ error: 'Could not keep the item' });
+        }
+    });
+
+    router.get('/sprite-shares/:id', (req, res) => {
+        const share = getSpriteShare(req.params.id);
+        if (!share) {
+            return res.status(404).json({ error: 'Not found' });
+        }
+        res.json(share);
     });
 
     router.get('/users/search', (req, res) => {
