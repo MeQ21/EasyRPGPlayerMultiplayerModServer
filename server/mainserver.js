@@ -280,6 +280,9 @@ class MainServer {
 	}
 
 	handleMapJoin(client, mapServer) {
+		if (!client.isBanned) {
+			client.game?.partyManager?.handleMapJoin(client);
+		}
 		if (!client.accountId || client.isBanned) return;
 		const gameId = mapServer.gameserver.name;
 		const mapId = mapServer.id;
@@ -609,6 +612,18 @@ class MainServer {
 			res.set('Pragma', 'no-cache');
 			res.set('Expires', '0');
 			res.json({ scope, game: game || null, mapId: scope === 'map' ? mapId : null, players });
+		});
+
+		app.get('/api/party/state', optionalAuth, (req, res) => {
+			const game = req.query.game;
+			const gs = game ? this.gameservers.get(game) : null;
+			const state = gs && req.auth?.accountId
+				? gs.partyManager.getClientStateByAccountId(req.auth.accountId)
+				: { selfId: null, isInParty: false, isLeader: false, members: [], invites: [] };
+			res.set('Cache-Control', 'no-cache, no-store, must-revalidate');
+			res.set('Pragma', 'no-cache');
+			res.set('Expires', '0');
+			res.json(state);
 		});
 
 		app.get('/api/friends', (req, res) => {

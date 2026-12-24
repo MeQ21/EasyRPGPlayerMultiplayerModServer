@@ -1,5 +1,6 @@
 const MData = require("../multplayerdata/mdata");
 const MapServer = require("./mapserver");
+const { PartyManager } = require("./modules/party");
 
 class GameServer {
 	mainserver;
@@ -8,6 +9,7 @@ class GameServer {
 	clientsCount;
 	name;
 	mdata;
+	partyManager;
 	constructor(name, server) {
 		this.clients = {};
 		this.clientsCount = 0;
@@ -15,6 +17,7 @@ class GameServer {
 		this.mainserver = server;
 		this.mdata = new MData();
 		this.mapservers = [];
+		this.partyManager = new PartyManager(this);
 	}
 
 	connectClient(client) {
@@ -27,6 +30,7 @@ class GameServer {
 		// A dropped connection can report its close more than once (eviction
 		// plus the socket finally closing); only the first one counts.
 		if (!this.clients[client.connectionId]) return;
+		this.partyManager.handleDisconnect(client);
 		delete this.clients[client.connectionId];
 		if(client.map) {
 			client.map.disconnectClient(client);

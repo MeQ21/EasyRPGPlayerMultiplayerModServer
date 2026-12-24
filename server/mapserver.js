@@ -13,10 +13,17 @@ const CHAT_MESSAGE_SLOT = 11;
 const CHAT_NAMETAG_BYTES = 32;
 
 /** Number of characters (not bytes) of the message inside a chat message payload. */
-function chatMessageCharacters(payload) {
-	const message = payload.subarray(Math.min(CHAT_NAMETAG_BYTES, payload.length));
+function extractChatMessageText(payload) {
+	if (!Buffer.isBuffer(payload) || payload.length < CHAT_NAMETAG_BYTES) {
+		return '';
+	}
+	const message = payload.subarray(CHAT_NAMETAG_BYTES);
 	const end = message.indexOf(0);
-	return Array.from(message.toString('utf8', 0, end < 0 ? message.length : end)).length;
+	return message.toString('utf8', 0, end < 0 ? message.length : end);
+}
+
+function chatMessageCharacters(payload) {
+	return Array.from(extractChatMessageText(payload)).length;
 }
 // One limiter for the whole server, so changing maps or games doesn't refill the tokens
 const chatRateLimiter = new ChatRateLimiter(config.rules.chatRateLimit);
@@ -93,6 +100,10 @@ class MapServer {
 				client.sendSystemMessage(`You are sending messages too fast, wait ${Math.ceil(result.retryAfterMs / 1000)}s before trying again.`);
 				return;
 			}
+			const rawChatText = extractChatMessageText(packet.data);
+			if (this.gameserver.partyManager.handleChatCommand(client, rawChatText)) {
+				return;
+			}
 			const personalMessage = parsePersonalChatMessage(packet.data);
 			if (personalMessage) {
 				if (!personalMessage.message.trim()) {
@@ -126,6 +137,10 @@ class MapServer {
 					avatarUrl: pfp ? pfp.pfpUrl : null
 				});
 			}
+		}
+		if(this.gameserver.partyManager.isPartySlot(packet.slot)) {
+			this.gameserver.partyManager.handlePacket(client, packet.slot, packet.data);
+			return;
 		}
 		if(this.npcSync?.isSlotHandledByThisModule(packet.slot)) {
 			this.npcSync.processPacket(client, packet.slot, packet.data);
