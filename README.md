@@ -163,9 +163,11 @@ requests get `429` with a `Retry-After` header.
   per `windowSeconds` (default 10/min) per account; larger or more frequent
   reports are rejected (`400`/`429`).
 - `rules.connection.maxPerAccount` (default 1) and `rules.connection.maxPerIp`
-  (default 12) — concurrent WebSocket connections. When a new connection
-  would exceed either cap, the oldest connection in that group is dropped
-  (closed with code `4001`, "Replaced by a newer connection").
+  (default 0, disabled) — concurrent WebSocket connections per game. When a new
+  connection would exceed either cap within the same game, the oldest
+  connection in that group is dropped (closed with code `4001`, "Replaced by a
+  newer connection"). Note: if enabling `maxPerIp` behind a reverse proxy,
+  also set `server.trustProxy` so clients do not share the proxy's IP.
 
 ## Discord relay
 

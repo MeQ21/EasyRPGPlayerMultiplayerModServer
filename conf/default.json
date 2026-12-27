@@ -19,7 +19,7 @@
 
 	"rules": {
 		"connection": {
-			"maxPerIp": 12,
+			"maxPerIp": 0,
 			"maxPerAccount": 1,
 			"keepAliveSeconds": 30
 		},

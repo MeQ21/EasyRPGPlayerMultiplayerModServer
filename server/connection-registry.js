@@ -1,13 +1,14 @@
 'use strict';
 
-// Live WebSocket connections, grouped by account and by IP address.
+// Live WebSocket connections, grouped per game by account and by IP address.
 //
 // A new connection that would push its account (or its IP) over the configured
-// number of concurrent connections evicts the oldest connection in that group:
-// it is removed from the registry here and dropped (its socket closed) by the
-// onEvict callback, which the main server supplies. Defaults: 1 connection per
-// account, 12 per IP. A configured value of 0, null or "unlimited" lifts that
-// particular cap; a missing/unusable value falls back to the default.
+// number of concurrent connections for that game evicts the oldest connection in
+// that group: it is removed from the registry here and dropped (its socket
+// closed) by the onEvict callback, which the main server supplies. Defaults: 1
+// connection per account per game, and per-IP capping disabled (0 / unlimited).
+// A configured value of 0, null or "unlimited" lifts that particular cap; a
+// missing/unusable value falls back to the default.
 //
 // Anonymous connections have no account id, so only the per-IP cap applies to them.
 
@@ -19,14 +20,23 @@ function normalizeConnectionLimit(value, fallback) {
 	return fallback;
 }
 
+function gameKeyOf(client) {
+	const name = client?.game?.name ?? client?.gameName;
+	return name === null || name === undefined ? '' : String(name);
+}
+
+function scopedKey(gameKey, id) {
+	return JSON.stringify([gameKey, String(id)]);
+}
+
 class ConnectionRegistry {
 	#clients = new Set();
 	#byAccount = new Map();
 	#byIp = new Map();
 
-	constructor({ maxPerAccount = 1, maxPerIp = 12, onEvict = null } = {}) {
+	constructor({ maxPerAccount = 1, maxPerIp = 0, onEvict = null } = {}) {
 		this.maxPerAccount = normalizeConnectionLimit(maxPerAccount, 1);
-		this.maxPerIp = normalizeConnectionLimit(maxPerIp, 12);
+		this.maxPerIp = normalizeConnectionLimit(maxPerIp, Infinity);
 		this.onEvict = onEvict;
 	}
 
@@ -38,13 +48,25 @@ class ConnectionRegistry {
 		return this.#clients.has(client);
 	}
 
-	clientsForAccount(accountId) {
+	clientsForAccount(accountId, gameName) {
 		if (accountId === null || accountId === undefined) return [];
-		return [...(this.#byAccount.get(String(accountId)) || [])];
+		if (gameName !== undefined) {
+			const gameKey = gameName === null ? '' : String(gameName);
+			return [...(this.#byAccount.get(scopedKey(gameKey, accountId)) || [])];
+		}
+		const target = String(accountId);
+		return [...this.#clients].filter(
+			(client) => client.accountId !== null && client.accountId !== undefined && String(client.accountId) === target
+		);
 	}
 
-	clientsForIp(ip) {
-		return [...(this.#byIp.get(String(ip)) || [])];
+	clientsForIp(ip, gameName) {
+		const target = String(ip ?? 'unknown');
+		if (gameName !== undefined) {
+			const gameKey = gameName === null ? '' : String(gameName);
+			return [...(this.#byIp.get(scopedKey(gameKey, target)) || [])];
+		}
+		return [...this.#clients].filter((client) => String(client.ip ?? 'unknown') === target);
 	}
 
 	#get(map, key) {
@@ -65,10 +87,11 @@ class ConnectionRegistry {
 
 	#remove(client) {
 		if (!this.#clients.delete(client)) return false;
+		const gameKey = gameKeyOf(client);
 		if (client.accountId !== null && client.accountId !== undefined) {
-			this.#removeFrom(this.#byAccount, String(client.accountId), client);
+			this.#removeFrom(this.#byAccount, scopedKey(gameKey, client.accountId), client);
 		}
-		this.#removeFrom(this.#byIp, String(client.ip ?? 'unknown'), client);
+		this.#removeFrom(this.#byIp, scopedKey(gameKey, client.ip ?? 'unknown'), client);
 		return true;
 	}
 
@@ -82,22 +105,23 @@ class ConnectionRegistry {
 
 	/**
 	 * Registers a freshly connected client and evicts the oldest connections
-	 * beyond the account/IP caps. Returns the evicted clients (already removed
-	 * from the registry; dropping their sockets is onEvict's job).
+	 * beyond the per-game account/IP caps. Returns the evicted clients (already
+	 * removed from the registry; dropping their sockets is onEvict's job).
 	 */
 	register(client) {
 		if (this.#clients.has(client)) return [];
 		this.#clients.add(client);
 		const evicted = [];
+		const gameKey = gameKeyOf(client);
 
 		if (client.accountId !== null && client.accountId !== undefined) {
-			const set = this.#get(this.#byAccount, String(client.accountId));
+			const set = this.#get(this.#byAccount, scopedKey(gameKey, client.accountId));
 			set.add(client);
 			while (this.maxPerAccount !== Infinity && set.size > this.maxPerAccount) this.#evictOldest(set, 'account', evicted);
 		}
 
 		{
-			const set = this.#get(this.#byIp, String(client.ip ?? 'unknown'));
+			const set = this.#get(this.#byIp, scopedKey(gameKey, client.ip ?? 'unknown'));
 			set.add(client);
 			while (this.maxPerIp !== Infinity && set.size > this.maxPerIp) this.#evictOldest(set, 'ip', evicted);
 		}
