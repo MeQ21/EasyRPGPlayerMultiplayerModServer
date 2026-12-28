@@ -34,7 +34,8 @@ function createReceiver(mapId) {
 	};
 	const server = {
 		getGameServer() {
-			return { connectClient() {} };
+			// Players get short id 5 here, data the server makes itself id 0
+			return { connectClient() { return true; }, playerIdOf(owner) { return owner.connectionId === undefined ? 0 : 5; } };
 		},
 	};
 	const client = new MClient(ws, request, server);
@@ -60,13 +61,33 @@ test('mdata packets always carry the sender mapId instead of the receiver mapId'
 
 	await new Promise((resolve) => setImmediate(resolve));
 
-	assert.equal(sent.length, 3);
-	assert.equal(sent[0].readUInt8(1), MData.scope.game);
-	assert.equal(sent[0].readUInt32LE(10), 42);
+	// Data packet: type, room varint, then groups of scope, owner id, count, records
+	const decode = (buf) => {
+		assert.equal(buf[0], 3);
+		const groups = [];
+		let o = 2;
+		while (o < buf.length) {
+			const group = { scope: buf[o], owner: buf[o + 1], records: [] };
+			const count = buf[o + 2];
+			o += 3;
+			for (let i = 0; i < count; i++) {
+				const len = buf[o + 1];
+				group.records.push(buf.toString('utf8', o + 2, o + 2 + len));
+				o += 2 + len;
+			}
+			groups.push(group);
+		}
+		return { mapId: buf[1], groups };
+	};
 
-	assert.equal(sent[1].readUInt8(1), MData.scope.map);
-	assert.equal(sent[1].readUInt32LE(10), 42);
-
-	assert.equal(sent[2].readUInt8(1), MData.scope.responce);
-	assert.equal(sent[2].readUInt32LE(10), 0);
+	// Both packets of the sender in map 42 go together. The system message has the
+	// receiver's room (7), or the game would drop it as meant for another room
+	assert.equal(sent.length, 2);
+	assert.deepEqual(decode(sent[0]), { mapId: 42, groups: [
+		{ scope: MData.scope.game, owner: 5, records: ['hi'] },
+		{ scope: MData.scope.map, owner: 5, records: ['pos'] },
+	] });
+	assert.deepEqual(decode(sent[1]), { mapId: 7, groups: [
+		{ scope: MData.scope.responce, owner: 0, records: ['sys'] },
+	] });
 });

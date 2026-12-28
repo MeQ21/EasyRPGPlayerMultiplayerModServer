@@ -183,7 +183,9 @@ class MClient {
 		this.#pendingMData.push({
 			scope: mdataSlot.scope,
 			ownerId,
-			mapId: this.#mapId,
+			// Room of the sender. The server's own data (system messages) has no sender room: it
+			// gets the receiver's, or the game would drop it as meant for another room.
+			mapId: mdataSlot.owner?.map?.id ?? this.#mapId,
 			slot: mdataSlot.slot,
 			blob
 		});
