@@ -134,3 +134,35 @@ test('friend location lookup is available only to accepted friends', () => {
 	assert.equal(nonFriendResponse.statusCode, 404);
 	assert.equal(lookupCount, 1);
 });
+
+test('friend location works while either player also has other games open', () => {
+	const MainServer = require('../server/mainserver');
+	const server = Object.create(MainServer.prototype);
+	const gameA = { name: 'game-a' };
+	const gameB = { name: 'game-b' };
+	// 101 plays game-b and game-a; 202 plays game-b and game-a; 303 plays only game-b.
+	// game-b comes first, so a lookup over all games finds everyone there first.
+	server.gameservers = new Map([
+		['game-b', { clients: {
+			1: { accountId: '101', game: gameB, friendLocation: { mapId: 1, x: 1, y: 1 } },
+			2: { accountId: '202', game: gameB, friendLocation: { mapId: 2, x: 2, y: 2 } },
+			3: { accountId: '303', game: gameB, friendLocation: { mapId: 3, x: 3, y: 3 } },
+		} }],
+		['game-a', { clients: {
+			4: { accountId: '101', game: gameA, friendLocation: null },
+			5: { accountId: '202', game: gameA, friendLocation: { mapId: 7, x: 8, y: 9 } },
+			6: { accountId: null, game: gameA, friendLocation: null },
+		} }],
+	]);
+
+	assert.deepEqual(server.getFriendLocation('101', '202', 'game-a'), { mapId: 7, x: 8, y: 9 });
+	assert.deepEqual(server.getFriendLocation('101', '202', 'game-b'), { mapId: 2, x: 2, y: 2 });
+	// The friend is not in that game, the requester is not in that game, or no such game
+	assert.equal(server.getFriendLocation('101', '303', 'game-a'), null);
+	assert.equal(server.getFriendLocation('303', '202', 'game-a'), null);
+	assert.equal(server.getFriendLocation('101', '202', 'game-c'), null);
+	// The friends list gets every game a friend is in
+	assert.deepEqual(server.getOnlineGamesByAccountId('202'), ['game-b', 'game-a']);
+	assert.deepEqual(server.getOnlineGamesByAccountId('303'), ['game-b']);
+	assert.deepEqual(server.getOnlineGamesByAccountId('404'), []);
+});

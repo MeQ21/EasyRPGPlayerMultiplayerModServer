@@ -373,19 +373,43 @@ class MainServer {
 		return this.findClientByAccountId(accountId)?.game?.name ?? null;
 	}
 
+	// Every game the account is in right now: one person can have several games open at once
+	getOnlineGamesByAccountId(accountId) {
+		const id = String(accountId);
+		const games = [];
+		for (const [name, gs] of this.gameservers) {
+			for (const cid in gs.clients) {
+				const client = gs.clients[cid];
+				if (client.accountId && String(client.accountId) === id) {
+					games.push(client.game?.name ?? name);
+					break;
+				}
+			}
+		}
+		return games;
+	}
+
 	getFriendLocation(requesterAccountId, friendAccountId, gameName) {
-		const requester = this.findClientByAccountId(requesterAccountId);
-		const friend = this.findClientByAccountId(friendAccountId);
-		if (
-			!requester ||
-			!friend ||
-			requester.game !== friend.game ||
-			requester.game.name !== gameName ||
-			!friend.friendLocation
-		) {
+		// Both players are looked up in this game only. Either of them may have other games
+		// open at the same time, and a lookup over all games could find them in one of those.
+		const gs = this.gameservers.get(gameName);
+		if (!gs) {
 			return null;
 		}
-		return friend.friendLocation;
+		const requesterId = String(requesterAccountId);
+		const friendId = String(friendAccountId);
+		let requesterFound = false;
+		let location = null;
+		for (const cid in gs.clients) {
+			const client = gs.clients[cid];
+			const accountId = client.accountId ? String(client.accountId) : null;
+			if (accountId === requesterId) {
+				requesterFound = true;
+			} else if (accountId === friendId && client.friendLocation && !location) {
+				location = client.friendLocation;
+			}
+		}
+		return requesterFound ? location : null;
 	}
 
 	findClientByConnectionId(connectionId) {
