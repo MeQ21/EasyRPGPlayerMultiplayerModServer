@@ -5,6 +5,7 @@ const config = require('../conf/conf');
 const LogHelper = require('../loghelper');
 const { validateSession, isAccountBanned, isIpBanned } = require('../server/database');
 const { clientIpFromRequest } = require('../server/rate-limit');
+const { CHAT_MESSAGE_SLOT, normalizeChatPayload, encodeDataBatches } = require('./mdata-encoding');
 
 const MAX_DATA_BATCH_BYTES = 1024 * 1024;
 const MAX_DATA_PAYLOAD_LENGTH = 0xffff;
@@ -34,6 +35,8 @@ class MClient {
 	mdata;
 	#ip;
 	#banned = false;
+	// Games that connect with ?proto=2 read the compact data format (see mdata-encoding.js)
+	#compactData = false;
 
 	constructor(wsConnection, request, server) {
 		this.#wsConnection = wsConnection;
@@ -45,7 +48,8 @@ class MClient {
 		
 		const url = new URL(request.url, "http://localhost");
 		const gameServerName = url.searchParams.get("game");
-		
+		this.#compactData = Number(url.searchParams.get("proto")) >= 2;
+
 		const cookieHeader = request.headers.cookie || '';
 		const tokenMatch = cookieHeader.match(/auth_token=([^;]+)/);
 		const token = tokenMatch ? tokenMatch[1] : null;
@@ -166,12 +170,16 @@ class MClient {
 			LogHelper.warn(`Rejected outgoing data slot ${mdataSlot.slot}: payload exceeds the 16-bit wire limit`);
 			return;
 		}
+		// Chat: only the bytes used for games with the compact protocol, the full size for old ones
+		const blob = mdataSlot.slot === CHAT_MESSAGE_SLOT
+			? normalizeChatPayload(mdataSlot.blob, this.#compactData)
+			: mdataSlot.blob;
 		this.#pendingMData.push({
 			scope: mdataSlot.scope,
 			ownerAccountId: mdataSlot.owner.accountId ? BigInt(mdataSlot.owner.accountId) : BigInt(0),
 			mapId: this.#mapId,
 			slot: mdataSlot.slot,
-			blob: mdataSlot.blob
+			blob
 		});
 		this.#scheduleMDataFlush();
 	}
@@ -195,54 +203,12 @@ class MClient {
 
 		const pending = this.#pendingMData;
 		this.#pendingMData = [];
-		let packetIndex = 0;
-		while (packetIndex < pending.length) {
-			const first = pending[packetIndex];
-			const headerSize = 16;
-			let groupEnd = packetIndex;
-			let batchSize = headerSize;
-			while (
-				groupEnd < pending.length &&
-				groupEnd - packetIndex < 0xffff
-			) {
-				const record = pending[groupEnd];
-				if (
-					record.scope !== first.scope ||
-					record.ownerAccountId !== first.ownerAccountId ||
-					record.mapId !== first.mapId
-				) {
-					break;
-				}
-				const recordSize = 4 + record.blob.length;
-				if (batchSize + recordSize > MAX_DATA_BATCH_BYTES) break;
-				batchSize += recordSize;
-				groupEnd++;
-			}
-
-			if (groupEnd === packetIndex) {
-				LogHelper.warn("Unable to encode outgoing data batch within the message size limit");
-				packetIndex++;
-				continue;
-			}
-
-			const count = groupEnd - packetIndex;
-			const buffer = Buffer.alloc(batchSize);
-			buffer.writeUInt8(PacketType.mdata, 0);
-			buffer.writeUInt8(first.scope, 1);
-			buffer.writeBigUInt64LE(first.ownerAccountId, 2);
-			buffer.writeUInt32LE(first.mapId, 10);
-			buffer.writeUInt16LE(count, 14);
-
-			let offset = headerSize;
-			for (let i = packetIndex; i < groupEnd; i++) {
-				const record = pending[i];
-				buffer.writeUInt16LE(record.slot, offset);
-				buffer.writeUInt16LE(record.blob.length, offset + 2);
-				record.blob.copy(buffer, offset + 4);
-				offset += 4 + record.blob.length;
-			}
-			this.#wsConnection.send(buffer);
-			packetIndex = groupEnd;
+		const { messages, skipped } = encodeDataBatches(pending, this.#compactData, MAX_DATA_BATCH_BYTES);
+		for (let i = 0; i < skipped; i++) {
+			LogHelper.warn("Unable to encode outgoing data batch within the message size limit");
+		}
+		for (const message of messages) {
+			this.#wsConnection.send(message);
 		}
 	}
 	

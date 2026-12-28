@@ -39,6 +39,10 @@ const MAX_DATA_BATCH_BYTES = 1024 * 1024;
 const MAX_DATA_BATCH_RECORDS = 0xffff;
 const FRIEND_LOCATION_SLOT = 1000;
 const FRIEND_LOCATION_PACKET_BYTES = 4;
+// Position update (DataPacketSlot::position): x 9 bits, y 9 bits, then cover, facing and
+// transparency, in 3 bytes
+const POSITION_SLOT = 0;
+const POSITION_PACKET_BYTES = 3;
 
 class MapServer {
 	clients;
@@ -82,6 +86,15 @@ class MapServer {
 			}
 			client.friendLocation = { mapId: client.map.id, x, y };
 			return;
+		}
+		// Each step's position update also gives the location for friend teleports, so the
+		// game sends the friend-location packet above only after teleports and map changes
+		if(packet.slot === POSITION_SLOT && packet.data.length === POSITION_PACKET_BYTES && client.accountId && client.map) {
+			const part0 = packet.data.readUInt16LE(0);
+			const part1 = packet.data.readUInt8(2);
+			const x = part0 & 0x1ff;
+			const y = ((part0 >> 9) & 0x7f) | ((part1 & 0x3) << 7);
+			client.friendLocation = { mapId: client.map.id, x, y };
 		}
 		if(packet.slot > config.rules.mdata.maxSlot)
 		{
