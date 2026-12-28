@@ -28,6 +28,9 @@ const {
 	saveCapture,
 	getCaptures,
 	deleteCapture,
+	recordPlayerCountSample,
+	prunePlayerCountHistory,
+	getPlayerCountHistory,
 } = require('./database');
 const { optionalAuth } = require('./auth-routes');
 const { loadEmojis } = require("./emojis-load.js");
@@ -88,9 +91,18 @@ class MainServer {
 		this.#excludedQuestMapIds = new Map();
 		this.#refreshGameList();
 		this.#settleDailyQuestRewards();
+		this.#recordPlayerCountSample();
+		prunePlayerCountHistory();
+		let historyPruneTicks = 0;
 		this.#dailyQuestTimer = setInterval(() => {
 			this.#refreshDailyQuestPresence();
 			this.#settleDailyQuestRewards();
+			this.#recordPlayerCountSample();
+			historyPruneTicks += 1;
+			if (historyPruneTicks >= 60) {
+				historyPruneTicks = 0;
+				prunePlayerCountHistory();
+			}
 		}, 60_000);
 		this.#dailyQuestTimer.unref?.();
 		this.#app = this.#buildExpressApp(hostArgs);
@@ -232,6 +244,10 @@ class MainServer {
 			count += gs.clientsCount;
 		}
 		return count;
+	}
+
+	#recordPlayerCountSample() {
+		recordPlayerCountSample(this.getTotalPlayers());
 	}
 
 	getGamePlayerCounts() {
@@ -523,6 +539,18 @@ class MainServer {
 			res.set('Pragma', 'no-cache');
 			res.set('Expires', '0');
 			res.json(response);
+		});
+
+		app.get('/api/players/history', (req, res) => {
+			const period = typeof req.query.period === 'string' ? req.query.period : '24h';
+			const history = getPlayerCountHistory(period);
+			if (!history) {
+				return res.status(400).json({ error: 'Invalid period. Expected 2h, 24h, or 1w.' });
+			}
+			res.set('Cache-Control', 'no-cache, no-store, must-revalidate');
+			res.set('Pragma', 'no-cache');
+			res.set('Expires', '0');
+			res.json(history);
 		});
 
 		// Frame captures (screenshots): upload and download, see frame-captures.js
