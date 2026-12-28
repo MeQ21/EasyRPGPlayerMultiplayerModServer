@@ -171,13 +171,6 @@ class MClient {
 			LogHelper.warn(`Rejected outgoing data slot ${mdataSlot.slot}: payload exceeds the 16-bit wire limit`);
 			return;
 		}
-<<<<<<< HEAD
-		const mapId = mdataSlot.owner?.map?.id ?? 0;
-		this.#pendingMData.push({
-			scope: mdataSlot.scope,
-			ownerAccountId: mdataSlot.owner.accountId ? BigInt(mdataSlot.owner.accountId) : BigInt(0),
-			mapId,
-=======
 		const ownerId = this.#game.playerIdOf(mdataSlot.owner);
 		if (ownerId === null) {
 			// Data of a player who already left the game: nobody to show it for
@@ -191,7 +184,6 @@ class MClient {
 			scope: mdataSlot.scope,
 			ownerId,
 			mapId: this.#mapId,
->>>>>>> 4eaaaffe44d8e8eeda489992b3adc4b7c1b16e83
 			slot: mdataSlot.slot,
 			blob
 		});
