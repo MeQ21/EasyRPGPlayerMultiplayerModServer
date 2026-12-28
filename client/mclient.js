@@ -5,7 +5,7 @@ const config = require('../conf/conf');
 const LogHelper = require('../loghelper');
 const { validateSession, isAccountBanned, isIpBanned } = require('../server/database');
 const { clientIpFromRequest } = require('../server/rate-limit');
-const { CHAT_MESSAGE_SLOT, normalizeChatPayload, encodeDataBatches } = require('./mdata-encoding');
+const { CHAT_MESSAGE_SLOT, trimChatPayload, encodeDataBatches, encodePlayerIds } = require('./mdata-encoding');
 
 const MAX_DATA_BATCH_BYTES = 1024 * 1024;
 const MAX_DATA_PAYLOAD_LENGTH = 0xffff;
@@ -17,7 +17,8 @@ const PacketType = {
 	inmap: 1,
 	disconnect: 2,
 	mdata: 3,
-	id: 4
+	id: 4,
+	playerIds: 5
 }
 
 class MClient {
@@ -35,8 +36,8 @@ class MClient {
 	mdata;
 	#ip;
 	#banned = false;
-	// Games that connect with ?proto=2 read the compact data format (see mdata-encoding.js)
-	#compactData = false;
+	// Short id of this client in its game, set by the game server
+	playerId = null;
 
 	constructor(wsConnection, request, server) {
 		this.#wsConnection = wsConnection;
@@ -48,7 +49,6 @@ class MClient {
 		
 		const url = new URL(request.url, "http://localhost");
 		const gameServerName = url.searchParams.get("game");
-		this.#compactData = Number(url.searchParams.get("proto")) >= 2;
 
 		const cookieHeader = request.headers.cookie || '';
 		const tokenMatch = cookieHeader.match(/auth_token=([^;]+)/);
@@ -74,10 +74,12 @@ class MClient {
 			LogHelper.log(`Anonymous client connected: connectionId=${this.#connectionId}, game="${gameServerName}"`);
 		}
 		
-		this.#game = server.getGameServer(gameServerName);
-		this.#game.connectClient(this);
 		this.mdata = new MData();
-		this.friendLocation = null;
+		this.#game = server.getGameServer(gameServerName);
+		if (!this.#game.connectClient(this)) {
+			LogHelper.warn(`No free player id in game "${gameServerName}", closing connection ${this.#connectionId}`);
+			wsConnection.close();
+		}
 	}
 
 	get map() { return this.#map; }
@@ -85,7 +87,6 @@ class MClient {
 		if(this.#map) {
 			this.#map.disconnectClient(this);
 		}
-		this.friendLocation = null;
 		this.#map = map; 
 		map.connectClient(this);
 	}
@@ -170,13 +171,18 @@ class MClient {
 			LogHelper.warn(`Rejected outgoing data slot ${mdataSlot.slot}: payload exceeds the 16-bit wire limit`);
 			return;
 		}
-		// Chat: only the bytes used for games with the compact protocol, the full size for old ones
+		const ownerId = this.#game.playerIdOf(mdataSlot.owner);
+		if (ownerId === null) {
+			// Data of a player who already left the game: nobody to show it for
+			return;
+		}
+		// Chat: only the used bytes of the message are sent
 		const blob = mdataSlot.slot === CHAT_MESSAGE_SLOT
-			? normalizeChatPayload(mdataSlot.blob, this.#compactData)
+			? trimChatPayload(mdataSlot.blob)
 			: mdataSlot.blob;
 		this.#pendingMData.push({
 			scope: mdataSlot.scope,
-			ownerAccountId: mdataSlot.owner.accountId ? BigInt(mdataSlot.owner.accountId) : BigInt(0),
+			ownerId,
 			mapId: this.#mapId,
 			slot: mdataSlot.slot,
 			blob
@@ -203,7 +209,7 @@ class MClient {
 
 		const pending = this.#pendingMData;
 		this.#pendingMData = [];
-		const { messages, skipped } = encodeDataBatches(pending, this.#compactData, MAX_DATA_BATCH_BYTES);
+		const { messages, skipped } = encodeDataBatches(pending, MAX_DATA_BATCH_BYTES);
 		for (let i = 0; i < skipped; i++) {
 			LogHelper.warn("Unable to encode outgoing data batch within the message size limit");
 		}
@@ -220,6 +226,17 @@ class MClient {
 		const accountId = this.accountId ? BigInt(this.accountId) : BigInt(this.connectionId);
 		buffer.addUint64Array([accountId]);
 		this.ws.send(buffer.get());
+	}
+
+	/** Which account each of these clients' short ids belongs to. */
+	sendPlayerIds(clients) {
+		if (clients.length === 0) return;
+		this.#flushMDataPackets();
+		if (this.ws.readyState !== WebSocket.OPEN) return;
+		this.ws.send(encodePlayerIds(clients.map((client) => ({
+			playerId: client.playerId,
+			accountId: client.accountId ? BigInt(client.accountId) : BigInt(0)
+		}))));
 	}
 
 	sendMDataPackets(mdataSlots) {
@@ -254,6 +271,7 @@ class MClient {
 		const encoder = new TextEncoder();
 		chatMessageData.set(encoder.encode(authorStr).slice(0, 32), 0);
 		chatMessageData.set(encoder.encode(message).slice(0, 512), 32);
+		// Sent by the server itself: player id 0, which the game shows as a system message
 		this.sendMDataPackets(MData.make({accountId: 0}, CHAT_MESSAGE_SLOT, chatMessageData, MData.scope.responce));		
 	}
 
@@ -283,6 +301,9 @@ class MClient {
 		this.#username = username;
 		this.#guestUuid = guestUuid;
 		this.#banned = banned;
+		// Same short id, new account: the others learn it before the client's data comes again
+		this.#game.announcePlayer(this);
+		this.sendPlayerIds([this]);
 
 		if (map && !this.#banned) {
 			map.clientIdentityChanged(this);

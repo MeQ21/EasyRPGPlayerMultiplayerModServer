@@ -40,6 +40,7 @@ const { createFrameCaptureRouter } = require('./frame-captures');
 const { createPfpRouter } = require('./pfp-routes');
 const { ConnectionRegistry } = require('./connection-registry');
 const { createRateLimiter, clientIpFromRequest, DEFAULT_RATE_LIMITS } = require('./rate-limit');
+const { getPlayerLocation } = require('./player-location');
 const {
 	getUtcDay,
 	createDailyTargets,
@@ -405,8 +406,8 @@ class MainServer {
 			const accountId = client.accountId ? String(client.accountId) : null;
 			if (accountId === requesterId) {
 				requesterFound = true;
-			} else if (accountId === friendId && client.friendLocation && !location) {
-				location = client.friendLocation;
+			} else if (accountId === friendId && !location) {
+				location = getPlayerLocation(client);
 			}
 		}
 		return requesterFound ? location : null;

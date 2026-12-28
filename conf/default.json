@@ -46,14 +46,12 @@
 			{
 				"player": true,
 				"map": false,
-				"game": false,
-				"server": false
+				"game": false
 			},
 			"allowedBroadcastScope": 
 			{
 				"map": true,
-				"game": true,
-				"server": false
+				"game": true
 			}
 		},
 		"npcSync": {

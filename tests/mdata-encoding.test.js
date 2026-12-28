@@ -1,63 +1,8 @@
 const assert = require('node:assert/strict');
-const os = require('node:os');
-const path = require('node:path');
-const fs = require('node:fs');
 const test = require('node:test');
 
-const databasePath = path.join(os.tmpdir(), `easyrpg-mdata-encoding-${process.pid}.db`);
-process.env.AUTH_DB_PATH = databasePath;
-
-const {
-	CHAT_PAYLOAD_BYTES,
-	normalizeChatPayload,
-	encodeDataBatches
-} = require('../client/mdata-encoding');
-const MapServer = require('../server/mapserver');
-const { db } = require('../server/database');
-
-test.after(() => {
-	db.close();
-	for (const suffix of ['', '-shm', '-wal']) {
-		fs.rmSync(`${databasePath}${suffix}`, { force: true });
-	}
-});
-
-// The encoder used before the compact format, to check the legacy output did not change
-function encodeLegacyBefore(pending, maxBytes) {
-	const out = [];
-	let packetIndex = 0;
-	while (packetIndex < pending.length) {
-		const first = pending[packetIndex];
-		let groupEnd = packetIndex;
-		let batchSize = 16;
-		while (groupEnd < pending.length && groupEnd - packetIndex < 0xffff) {
-			const record = pending[groupEnd];
-			if (record.scope !== first.scope || record.ownerAccountId !== first.ownerAccountId || record.mapId !== first.mapId) break;
-			const recordSize = 4 + record.blob.length;
-			if (batchSize + recordSize > maxBytes) break;
-			batchSize += recordSize;
-			groupEnd++;
-		}
-		if (groupEnd === packetIndex) { packetIndex++; continue; }
-		const buffer = Buffer.alloc(batchSize);
-		buffer.writeUInt8(3, 0);
-		buffer.writeUInt8(first.scope, 1);
-		buffer.writeBigUInt64LE(first.ownerAccountId, 2);
-		buffer.writeUInt32LE(first.mapId, 10);
-		buffer.writeUInt16LE(groupEnd - packetIndex, 14);
-		let offset = 16;
-		for (let i = packetIndex; i < groupEnd; i++) {
-			const record = pending[i];
-			buffer.writeUInt16LE(record.slot, offset);
-			buffer.writeUInt16LE(record.blob.length, offset + 2);
-			record.blob.copy(buffer, offset + 4);
-			offset += 4 + record.blob.length;
-		}
-		out.push(buffer);
-		packetIndex = groupEnd;
-	}
-	return out;
-}
+const { trimChatPayload, encodeDataBatches, encodePlayerIds } = require('../client/mdata-encoding');
+const GameServer = require('../server/gameserver');
 
 function readVarint(buffer, state) {
 	let value = 0;
@@ -70,74 +15,121 @@ function readVarint(buffer, state) {
 	}
 }
 
-function decodeCompact(buffer) {
-	assert.equal(buffer[0], 5);
-	const state = { offset: 10 };
-	const header = { scope: buffer[1], ownerAccountId: buffer.readBigUInt64LE(2) };
-	header.mapId = readVarint(buffer, state);
-	const count = readVarint(buffer, state);
+function decodeBatch(buffer) {
+	assert.equal(buffer[0], 3);
+	const state = { offset: 1 };
+	const mapId = readVarint(buffer, state);
 	const records = [];
-	for (let i = 0; i < count; i++) {
-		const slot = readVarint(buffer, state);
-		const length = readVarint(buffer, state);
-		records.push({ ...header, slot, blob: buffer.subarray(state.offset, state.offset + length) });
-		state.offset += length;
+	while (state.offset < buffer.length) {
+		const scope = buffer[state.offset++];
+		const ownerId = readVarint(buffer, state);
+		const count = readVarint(buffer, state);
+		for (let i = 0; i < count; i++) {
+			const slot = readVarint(buffer, state);
+			const length = readVarint(buffer, state);
+			records.push({ scope, ownerId, mapId, slot, blob: buffer.subarray(state.offset, state.offset + length) });
+			state.offset += length;
+		}
 	}
 	assert.equal(state.offset, buffer.length);
 	return records;
 }
 
-const sampleRecords = [
-	{ scope: 2, ownerAccountId: 123456789012345n, mapId: 3600, slot: 0, blob: Buffer.from([1, 2, 3]) },
-	{ scope: 2, ownerAccountId: 123456789012345n, mapId: 3600, slot: 1, blob: Buffer.from([2]) },
-	{ scope: 3, ownerAccountId: 123456789012345n, mapId: 3600, slot: 11, blob: Buffer.alloc(300, 7) },
-	{ scope: 2, ownerAccountId: 99n, mapId: 12, slot: 200, blob: Buffer.alloc(0) },
-];
+const step = (ownerId, mapId = 12) => ({ scope: 2, ownerId, mapId, slot: 0, blob: Buffer.from([1, 2, 3]) });
 
-test('the legacy format is written exactly as before', () => {
-	const { messages, skipped } = encodeDataBatches(sampleRecords, false, 1024 * 1024);
+test('one message carries the records of every player, owners named by short ids', () => {
+	const records = [
+		step(1, 3600),
+		{ scope: 2, ownerId: 1, mapId: 3600, slot: 1, blob: Buffer.from([2]) },
+		step(2, 3600),
+		{ scope: 0, ownerId: 0, mapId: 3600, slot: 11, blob: Buffer.alloc(300, 7) },
+		step(300, 3600),
+		{ scope: 2, ownerId: 5, mapId: 12, slot: 200, blob: Buffer.alloc(0) },
+	];
+	const { messages, skipped } = encodeDataBatches(records, 1024 * 1024);
 	assert.equal(skipped, 0);
-	assert.deepEqual(messages, encodeLegacyBefore(sampleRecords, 1024 * 1024));
+	// A new message only where the room changes
+	assert.equal(messages.length, 2);
+	assert.deepEqual(messages.flatMap(decodeBatch), records);
 });
 
-test('the compact format carries the same records with shorter labels', () => {
-	const { messages, skipped } = encodeDataBatches(sampleRecords, true, 1024 * 1024);
-	assert.equal(skipped, 0);
-	const decoded = messages.flatMap(decodeCompact);
-	assert.deepEqual(decoded, sampleRecords);
-	// One step: 3 byte position on map 3600 (Yume 2kki's highest) goes from 23 to 18 bytes
-	const step = [sampleRecords[0]];
-	assert.equal(encodeDataBatches(step, false, 1024 * 1024).messages[0].length, 23);
-	assert.equal(encodeDataBatches(step, true, 1024 * 1024).messages[0].length, 18);
+test('a step takes 10 bytes, and each more player stepping 8', () => {
+	assert.equal(encodeDataBatches([step(1)], 1024 * 1024).messages[0].length, 10);
+	const ten = encodeDataBatches(Array.from({ length: 10 }, (_, i) => step(i + 1)), 1024 * 1024).messages;
+	assert.equal(ten.length, 1);
+	assert.equal(ten[0].length, 2 + 10 * 8);
 });
 
-test('chat messages: only the used bytes for new games, the full 544 bytes for old ones', () => {
-	const full = Buffer.alloc(CHAT_PAYLOAD_BYTES);
+test('records bigger than a message are skipped, the rest still sent', () => {
+	const big = { scope: 2, ownerId: 1, mapId: 12, slot: 3, blob: Buffer.alloc(100) };
+	const { messages, skipped } = encodeDataBatches([step(1), big, step(2)], 40);
+	assert.equal(skipped, 1);
+	assert.deepEqual(messages.flatMap(decodeBatch), [step(1), step(2)]);
+});
+
+test('player ids packet lists short id and account id', () => {
+	const buffer = encodePlayerIds([{ playerId: 1, accountId: 123456789012345n }, { playerId: 200, accountId: 0n }]);
+	assert.equal(buffer[0], 5);
+	assert.equal(buffer[1], 2);
+	assert.equal(buffer[2], 1);
+	assert.equal(buffer.readBigUInt64LE(3), 123456789012345n);
+	assert.deepEqual([...buffer.subarray(11, 13)], [0xc8, 0x01]);
+	assert.equal(buffer.readBigUInt64LE(13), 0n);
+	assert.equal(buffer.length, 21);
+});
+
+function fakeClient(connectionId, accountId, log) {
+	return {
+		connectionId,
+		accountId,
+		sendPlayerIds(clients) { log.push([connectionId, 'ids', clients.map((c) => [c.playerId, c.accountId])]); },
+		sendMDataPackets() { log.push([connectionId, 'data']); },
+	};
+}
+
+test('game gives short ids per game, introduces players first and keeps 0 for the server', () => {
+	const log = [];
+	const game = new GameServer('game-a', {});
+	const a = fakeClient(1, '111', log);
+	const b = fakeClient(2, '222', log);
+	assert.equal(game.connectClient(a), true);
+	assert.equal(game.connectClient(b), true);
+	assert.equal(a.playerId, 1);
+	assert.equal(b.playerId, 2);
+	assert.deepEqual(log, [
+		[1, 'ids', [[1, '111']]], [1, 'data'],
+		[2, 'ids', [[1, '111'], [2, '222']]], [1, 'ids', [[2, '222']]], [2, 'data'],
+	]);
+	// System messages and other data the server makes itself
+	assert.equal(game.playerIdOf({ accountId: 0 }), 0);
+	assert.equal(game.playerIdOf(b), 2);
+	// Ids are per game: another game numbers its players on its own
+	const other = new GameServer('game-b', {});
+	const c = fakeClient(3, '333', log);
+	other.connectClient(c);
+	assert.equal(c.playerId, 1);
+	assert.equal(game.playerIdOf(c), null);
+
+	// A leaves: its data is no longer sent, and the next player gets the free id after
+	// everyone has learned the new owner
+	game.disconnectClient(a);
+	assert.equal(game.playerIdOf(a), null);
+	log.length = 0;
+	const d = fakeClient(4, '444', log);
+	game.connectClient(d);
+	assert.equal(d.playerId, 1);
+	assert.deepEqual(log.slice(0, 2), [[4, 'ids', [[2, '222'], [1, '444']]], [2, 'ids', [[1, '444']]]]);
+});
+
+test('chat messages are sent with only the used bytes', () => {
+	const full = Buffer.alloc(544);
 	full.write('Name', 0);
 	full.write('hi', 32);
-	const trimmed = normalizeChatPayload(full, true);
+	const trimmed = trimChatPayload(full);
 	assert.equal(trimmed.length, 34);
 	assert.equal(trimmed.toString('utf8', 32), 'hi');
-	assert.deepEqual(normalizeChatPayload(trimmed, false), full);
-	assert.equal(normalizeChatPayload(full, false), full);
+	assert.equal(trimChatPayload(trimmed).length, 34);
 	// A message using all 512 bytes has no 0 byte at the end
-	const longest = Buffer.alloc(CHAT_PAYLOAD_BYTES, 0x61);
-	assert.equal(normalizeChatPayload(longest, true).length, CHAT_PAYLOAD_BYTES);
-});
-
-test('a step position update also sets the location used by friend teleports', () => {
-	const map = new MapServer(42, { clients: {}, mainserver: {}, partyManager: { isPartySlot: () => false } });
-	map.broadcastMData = () => {};
-	const client = { accountId: '123', connectionId: 5, isBanned: false, map: { id: 42 }, friendLocation: null, mdata: { set() {} } };
-	// x = 300, y = 450 packed like OPositionPacket (cover 1, facing 2, transparency 0)
-	const x = 300, y = 450;
-	const part0 = x | ((y & 0x7f) << 9);
-	const part1 = (y >> 7) | (1 << 2) | (2 << 3);
-	const data = Buffer.from([part0 & 0xff, part0 >> 8, part1]);
-	map.processDataPacket(client, { slot: 0, data, flags: { broadcastForMap: true, saveForPlayer: true } });
-	assert.deepEqual(client.friendLocation, { mapId: 42, x, y });
-
-	const anonymous = { ...client, accountId: null, friendLocation: null };
-	map.processDataPacket(anonymous, { slot: 0, data, flags: { broadcastForMap: true } });
-	assert.equal(anonymous.friendLocation, null);
+	const longest = Buffer.alloc(544, 0x61);
+	assert.equal(trimChatPayload(longest).length, 544);
 });
