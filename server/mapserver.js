@@ -37,9 +37,6 @@ const chatRelay = new ChatRelay(
 
 const MAX_DATA_BATCH_BYTES = 1024 * 1024;
 const MAX_DATA_BATCH_RECORDS = 0xffff;
-const FRIEND_LOCATION_SLOT = 1000;
-const FRIEND_LOCATION_PACKET_BYTES = 4;
-
 class MapServer {
 	clients;
 	gameserver;
@@ -67,20 +64,9 @@ class MapServer {
 
 	processDataPacket(client, packet) {
 		if(client.isBanned) return;
-		if(packet.slot === FRIEND_LOCATION_SLOT) {
-			if (
-				!client.accountId ||
-				!client.map ||
-				packet.data.length !== FRIEND_LOCATION_PACKET_BYTES
-			) {
-				return;
-			}
-			const x = packet.data.readUInt16LE(0);
-			const y = packet.data.readUInt16LE(2);
-			if (x > 511 || y > 511) {
-				return;
-			}
-			client.friendLocation = { mapId: client.map.id, x, y };
+		// Packets for every game are for the server's own messages only, never from players
+		if(packet.flags.broadcastForServer || packet.flags.saveForServer) {
+			LogHelper.warn(`Client ${client.connectionId} sent data for every game, only the server can`);
 			return;
 		}
 		if(packet.slot > config.rules.mdata.maxSlot)
@@ -153,9 +139,6 @@ class MapServer {
 		if(packet.flags.broadcastForGame && config.rules.mdata.allowedBroadcastScope.game)
 			this.gameserver.broadcastMData(MData.make(client, packet.slot, packet.data, MData.scope.game));
 
-		if(packet.flags.broadcastForServer && config.rules.mdata.allowedBroadcastScope.server)
-			this.gameserver.mainserver.broadcastMData(MData.make(client, packet.slot, packet.data, MData.scope.server));
-
 		if(packet.flags.saveForPlayer && config.rules.mdata.allowedStoreScope.player) {
 			client.mdata.set(client, packet.slot, packet.data);
 		}
@@ -165,9 +148,6 @@ class MapServer {
 		if(packet.flags.saveForGame && config.rules.mdata.allowedStoreScope.game) {
 			this.gameserver.mdata.set(client, packet.slot, packet.data);
 		}
-		if(packet.flags.saveForServer && config.rules.mdata.allowedStoreScope.server) {
-			this.gameserver.mainserver.mdata.set(client, packet.slot, packet.data);
-		} 
 	}
 
 	broadcastMData(mdataSlots) {

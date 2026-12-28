@@ -32,7 +32,9 @@ function createFriendsRouter(mainserver) {
             online: onlineSet.has(id)
         };
         if (includeGame && entry.online) {
-            entry.gameId = mainserver.getOnlineGameByAccountId(id);
+            // A friend can be playing several games at once; gameId is the first of them
+            entry.gameIds = mainserver.getOnlineGamesByAccountId(id);
+            entry.gameId = entry.gameIds[0] ?? null;
         }
         return entry;
     }

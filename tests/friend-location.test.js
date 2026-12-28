@@ -7,7 +7,7 @@ const test = require('node:test');
 const databasePath = path.join(os.tmpdir(), `easyrpg-friend-location-${process.pid}.db`);
 process.env.AUTH_DB_PATH = databasePath;
 
-const MapServer = require('../server/mapserver');
+const { readPosition, getPlayerLocation } = require('../server/player-location');
 const createFriendsRouter = require('../server/friends-routes');
 const { areFriends, db } = require('../server/database');
 
@@ -25,54 +25,30 @@ test.after(() => {
 	}
 });
 
-test('friend-location packets are stored by the server and never broadcast', () => {
-	const map = new MapServer(42, { clients: {}, mainserver: {} });
-	let broadcasts = 0;
-	map.broadcastMData = () => broadcasts++;
-	const client = {
-		accountId: '123',
-		connectionId: 5,
-		isBanned: false,
-		map: { id: 42 },
-		friendLocation: null,
-	};
-	const packet = {
-		slot: 1000,
-		data: Buffer.from([12, 0, 34, 0]),
-		flags: { broadcastForMap: true, broadcastForGame: true, broadcastForServer: true },
-	};
+// Position update payload as the game packs it (OPositionPacket): x 9 bits, y 9 bits, cover,
+// facing, transparency
+function positionPayload(x, y, covered = 0, facing = 2, transparency = 0) {
+	const part0 = x | ((y & 0x7f) << 9);
+	const part1 = (y >> 7) | (covered << 2) | (facing << 3) | (transparency << 5);
+	return Buffer.from([part0 & 0xff, part0 >> 8, part1]);
+}
 
-	map.processDataPacket(client, packet);
+// A connected player as the server keeps it: its map and its saved data packets
+function connectedClient(accountId, game, mapId, position) {
+	const saved = [];
+	if (position) saved[0] = { slot: 0, blob: positionPayload(position.x, position.y) };
+	return { accountId, game, map: { id: mapId }, mdata: { getFull: () => saved } };
+}
 
-	assert.deepEqual(client.friendLocation, { mapId: 42, x: 12, y: 34 });
-	assert.equal(broadcasts, 0);
-});
-
-test('friend-location packets from anonymous clients or with invalid coordinates are discarded', () => {
-	const map = new MapServer(42, { clients: {}, mainserver: {} });
-	let broadcasts = 0;
-	map.broadcastMData = () => broadcasts++;
-	const anonymous = {
-		accountId: null,
-		connectionId: 5,
-		isBanned: false,
-		map: { id: 42 },
-		friendLocation: null,
-	};
-	const invalid = {
-		accountId: '123',
-		connectionId: 6,
-		isBanned: false,
-		map: { id: 42 },
-		friendLocation: null,
-	};
-
-	map.processDataPacket(anonymous, { slot: 1000, data: Buffer.from([1, 0, 2, 0]), flags: { broadcastForMap: true } });
-	map.processDataPacket(invalid, { slot: 1000, data: Buffer.from([0, 2, 0, 0]), flags: { broadcastForMap: true } });
-
-	assert.equal(anonymous.friendLocation, null);
-	assert.equal(invalid.friendLocation, null);
-	assert.equal(broadcasts, 0);
+test('the location is read from the last position update the server keeps', () => {
+	assert.deepEqual(readPosition(positionPayload(300, 450, 1, 3, 7)), { x: 300, y: 450 });
+	assert.deepEqual(readPosition(positionPayload(0, 0)), { x: 0, y: 0 });
+	assert.deepEqual(readPosition(positionPayload(511, 511)), { x: 511, y: 511 });
+	assert.equal(readPosition(Buffer.from([1, 2])), null);
+	assert.deepEqual(getPlayerLocation(connectedClient('1', null, 42, { x: 12, y: 34 })), { mapId: 42, x: 12, y: 34 });
+	// No position yet, or not on a map
+	assert.equal(getPlayerLocation(connectedClient('1', null, 42, null)), null);
+	assert.equal(getPlayerLocation({ ...connectedClient('1', null, 42, { x: 1, y: 1 }), map: null }), null);
 });
 
 test('friend location lookup is available only to accepted friends', () => {
@@ -133,4 +109,36 @@ test('friend location lookup is available only to accepted friends', () => {
 	endpoint({ ...request('303'), params: { id: '101' } }, nonFriendResponse);
 	assert.equal(nonFriendResponse.statusCode, 404);
 	assert.equal(lookupCount, 1);
+});
+
+test('friend location works while either player also has other games open', () => {
+	const MainServer = require('../server/mainserver');
+	const server = Object.create(MainServer.prototype);
+	const gameA = { name: 'game-a' };
+	const gameB = { name: 'game-b' };
+	// 101 plays game-b and game-a; 202 plays game-b and game-a; 303 plays only game-b.
+	// game-b comes first, so a lookup over all games finds everyone there first.
+	server.gameservers = new Map([
+		['game-b', { clients: {
+			1: connectedClient('101', gameB, 1, { x: 1, y: 1 }),
+			2: connectedClient('202', gameB, 2, { x: 2, y: 2 }),
+			3: connectedClient('303', gameB, 3, { x: 3, y: 3 }),
+		} }],
+		['game-a', { clients: {
+			4: connectedClient('101', gameA, 5, null),
+			5: connectedClient('202', gameA, 7, { x: 8, y: 9 }),
+			6: connectedClient(null, gameA, 7, null),
+		} }],
+	]);
+
+	assert.deepEqual(server.getFriendLocation('101', '202', 'game-a'), { mapId: 7, x: 8, y: 9 });
+	assert.deepEqual(server.getFriendLocation('101', '202', 'game-b'), { mapId: 2, x: 2, y: 2 });
+	// The friend is not in that game, the requester is not in that game, or no such game
+	assert.equal(server.getFriendLocation('101', '303', 'game-a'), null);
+	assert.equal(server.getFriendLocation('303', '202', 'game-a'), null);
+	assert.equal(server.getFriendLocation('101', '202', 'game-c'), null);
+	// The friends list gets every game a friend is in
+	assert.deepEqual(server.getOnlineGamesByAccountId('202'), ['game-b', 'game-a']);
+	assert.deepEqual(server.getOnlineGamesByAccountId('303'), ['game-b']);
+	assert.deepEqual(server.getOnlineGamesByAccountId('404'), []);
 });

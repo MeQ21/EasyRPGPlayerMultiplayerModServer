@@ -1,6 +1,7 @@
 const MData = require("../multplayerdata/mdata");
 const MapServer = require("./mapserver");
 const { PartyManager } = require("./modules/party");
+const { MAX_PLAYER_ID, SYSTEM_PLAYER_ID } = require("../client/mdata-encoding");
 
 class GameServer {
 	mainserver;
@@ -10,6 +11,9 @@ class GameServer {
 	name;
 	mdata;
 	partyManager;
+	// Short player ids (1 to 0xffff) of the connected clients: packets name players by these
+	// instead of their 8 byte account ids. 0 is the server itself (system messages).
+	#playerIds = new Map();
 	constructor(name, server) {
 		this.clients = {};
 		this.clientsCount = 0;
@@ -21,9 +25,40 @@ class GameServer {
 	}
 
 	connectClient(client) {
+		const playerId = this.#freePlayerId();
+		if (playerId === null) return false;
 		this.clients[client.connectionId] = client;
 		this.clientsCount++;
+		this.#playerIds.set(playerId, client);
+		client.playerId = playerId;
+		// The newcomer learns everyone's id, the others learn the newcomer's, before any data
+		client.sendPlayerIds([...this.#playerIds.values()]);
+		this.announcePlayer(client);
 		client.sendMDataPackets(this.mdata.getFull());
+		return true;
+	}
+
+	// Lowest free id: an id can be given again right after its player leaves, because every
+	// receiver gets the new owner's id before any of the new owner's data
+	#freePlayerId() {
+		for (let id = 1; id <= MAX_PLAYER_ID; id++) {
+			if (!this.#playerIds.has(id)) return id;
+		}
+		return null;
+	}
+
+	/** Tells the other clients of this game which account the client's id belongs to. */
+	announcePlayer(client) {
+		for (const other of this.#playerIds.values()) {
+			if (other !== client) other.sendPlayerIds([client]);
+		}
+	}
+
+	/** Short id to name the owner of data sent to clients of this game, null if it has none. */
+	playerIdOf(owner) {
+		// Data the server makes itself has no client as owner
+		if (!owner || owner.connectionId === undefined) return SYSTEM_PLAYER_ID;
+		return this.clients[owner.connectionId] === owner ? owner.playerId : null;
 	}
 
 	disconnectClient(client) {
@@ -32,6 +67,7 @@ class GameServer {
 		if (!this.clients[client.connectionId]) return;
 		this.partyManager.handleDisconnect(client);
 		delete this.clients[client.connectionId];
+		if (this.#playerIds.get(client.playerId) === client) this.#playerIds.delete(client.playerId);
 		if(client.map) {
 			client.map.disconnectClient(client);
 		}
