@@ -1467,12 +1467,12 @@ function unmutePlayer(accountId, targetAccountId) {
 }
 
 const PLAYER_COUNT_HISTORY_PERIODS = {
-    '2h': { durationMs: 2 * 60 * 60 * 1000, bucketMs: 60 * 1000 },
-    '24h': { durationMs: 24 * 60 * 60 * 1000, bucketMs: 15 * 60 * 1000 },
-    '1w': { durationMs: 7 * 24 * 60 * 60 * 1000, bucketMs: 2 * 60 * 60 * 1000 },
+    '2h': { durationMs: 2 * 60 * 60 * 1000, bucketMs: 60 * 1000, slotsPerCycle: null },
+    '24h': { durationMs: 24 * 60 * 60 * 1000, bucketMs: 15 * 60 * 1000, slotsPerCycle: 96 },
+    '1w': { durationMs: 7 * 24 * 60 * 60 * 1000, bucketMs: 2 * 60 * 60 * 1000, slotsPerCycle: 84 },
 };
 
-const PLAYER_COUNT_HISTORY_RETENTION_MS = 8 * 24 * 60 * 60 * 1000;
+const PLAYER_COUNT_HISTORY_RETENTION_MS = 30 * 24 * 60 * 60 * 1000;
 
 function recordPlayerCountSample(totalPlayers, recordedAt = now()) {
     const count = Number.isFinite(totalPlayers) ? Math.max(0, Math.round(totalPlayers)) : 0;
@@ -1496,42 +1496,58 @@ function getPlayerCountHistory(period = '24h', currentTime = now()) {
     const since = currentTime - spec.durationMs;
     const rows = db.prepare(`
         SELECT
-            CAST(recorded_at / ? AS INTEGER) * ? AS bucket_ts,
+            CAST(recorded_at / ? AS INTEGER) AS bucket_index,
             AVG(total_players) AS avg_count
         FROM player_count_history
         WHERE recorded_at >= ? AND recorded_at <= ?
         GROUP BY CAST(recorded_at / ? AS INTEGER)
-        ORDER BY bucket_ts ASC
-    `).all(spec.bucketMs, spec.bucketMs, since, currentTime, spec.bucketMs);
+        ORDER BY bucket_index ASC
+    `).all(spec.bucketMs, since, currentTime, spec.bucketMs);
 
     if (rows.length === 0) {
         return {
             period,
             bucketMs: spec.bucketMs,
-            average: 0,
+            average: null,
             points: [],
         };
     }
 
-    const counts = rows.map((row) => Math.round(row.avg_count * 100) / 100);
-    const totalSum = counts.reduce((sum, val) => sum + val, 0);
-    const average = Math.round((totalSum / counts.length) * 100) / 100;
+    let slotAverages = null;
+    if (spec.slotsPerCycle) {
+        const slotRows = db.prepare(`
+            SELECT
+                (CAST(recorded_at / ? AS INTEGER) % ?) AS slot,
+                AVG(total_players) AS slot_avg
+            FROM player_count_history
+            WHERE recorded_at <= ?
+            GROUP BY slot
+        `).all(spec.bucketMs, spec.slotsPerCycle, currentTime);
 
-    const windowSize = Math.max(3, Math.min(9, Math.floor(counts.length / 6) || 1));
-    let runningSum = 0;
-    const points = rows.map((row, index) => {
-        runningSum += counts[index];
-        if (index >= windowSize) {
-            runningSum -= counts[index - windowSize];
-        }
-        const currentWindow = Math.min(index + 1, windowSize);
-        const avg = Math.round((runningSum / currentWindow) * 100) / 100;
-        return {
-            t: row.bucket_ts,
-            count: counts[index],
-            avg,
+        slotAverages = new Map(
+            slotRows.map((row) => [row.slot, Math.round(row.slot_avg * 100) / 100])
+        );
+    }
+
+    let avgSum = 0;
+    const points = rows.map((row) => {
+        const count = Math.round(row.avg_count * 100) / 100;
+        const point = {
+            t: row.bucket_index * spec.bucketMs,
+            count,
         };
+        if (slotAverages) {
+            const slot = row.bucket_index % spec.slotsPerCycle;
+            const avg = slotAverages.get(slot) ?? count;
+            point.avg = avg;
+            avgSum += avg;
+        }
+        return point;
     });
+
+    const average = slotAverages
+        ? Math.round((avgSum / points.length) * 100) / 100
+        : null;
 
     return {
         period,
