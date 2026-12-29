@@ -202,8 +202,8 @@ function createAuthRouter(options = {}) {
         if (!username) {
             return res.status(400).json({ error: 'Username required' });
         }
-        if (username.length < 3 || username.length > 32) {
-            return res.status(400).json({ error: 'Username must be 3-32 characters' });
+        if (username.length > 32) {
+            return res.status(400).json({ error: 'Username must be at most 32 characters' });
         }
         if (!/^[A-Za-z0-9_-]+$/.test(username)) {
             return res.status(400).json({ error: 'Username may only contain letters, numbers, dashes (-) and underscores (_)' });
@@ -256,8 +256,8 @@ function createAuthRouter(options = {}) {
             return res.status(400).json({ error: 'Username and password required' });
         }
 
-        if (username.length < 3 || username.length > 32) {
-            return res.status(400).json({ error: 'Username must be 3-32 characters' });
+        if (username.length > 32) {
+            return res.status(400).json({ error: 'Username must be at most 32 characters' });
         }
         if (!/^[A-Za-z0-9_-]+$/.test(username)) {
             return res.status(400).json({ error: 'Username may only contain letters, numbers, dashes (-) and underscores (_)' });
