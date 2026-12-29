@@ -186,6 +186,14 @@ function initializeSchema() {
 
         CREATE INDEX IF NOT EXISTS idx_banned_ips_ip ON banned_ips(ip);
         CREATE INDEX IF NOT EXISTS idx_banned_ips_expires_at ON banned_ips(expires_at);
+
+        CREATE TABLE IF NOT EXISTS player_count_history (
+            id INTEGER PRIMARY KEY,
+            recorded_at INTEGER NOT NULL,
+            total_players INTEGER NOT NULL
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_player_count_history_recorded_at ON player_count_history(recorded_at);
     `);
 }
 
@@ -1458,6 +1466,81 @@ function unmutePlayer(accountId, targetAccountId) {
     return result.changes > 0;
 }
 
+const PLAYER_COUNT_HISTORY_PERIODS = {
+    '2h': { durationMs: 2 * 60 * 60 * 1000, bucketMs: 60 * 1000 },
+    '24h': { durationMs: 24 * 60 * 60 * 1000, bucketMs: 15 * 60 * 1000 },
+    '1w': { durationMs: 7 * 24 * 60 * 60 * 1000, bucketMs: 2 * 60 * 60 * 1000 },
+};
+
+const PLAYER_COUNT_HISTORY_RETENTION_MS = 8 * 24 * 60 * 60 * 1000;
+
+function recordPlayerCountSample(totalPlayers, recordedAt = now()) {
+    const count = Number.isFinite(totalPlayers) ? Math.max(0, Math.round(totalPlayers)) : 0;
+    db.prepare(`
+        INSERT INTO player_count_history (recorded_at, total_players)
+        VALUES (?, ?)
+    `).run(recordedAt, count);
+}
+
+function prunePlayerCountHistory(maxAgeMs = PLAYER_COUNT_HISTORY_RETENTION_MS, currentTime = now()) {
+    const cutoff = currentTime - maxAgeMs;
+    return db.prepare('DELETE FROM player_count_history WHERE recorded_at < ?').run(cutoff).changes;
+}
+
+function getPlayerCountHistory(period = '24h', currentTime = now()) {
+    const spec = PLAYER_COUNT_HISTORY_PERIODS[period];
+    if (!spec) {
+        return null;
+    }
+
+    const since = currentTime - spec.durationMs;
+    const rows = db.prepare(`
+        SELECT
+            CAST(recorded_at / ? AS INTEGER) * ? AS bucket_ts,
+            AVG(total_players) AS avg_count
+        FROM player_count_history
+        WHERE recorded_at >= ? AND recorded_at <= ?
+        GROUP BY CAST(recorded_at / ? AS INTEGER)
+        ORDER BY bucket_ts ASC
+    `).all(spec.bucketMs, spec.bucketMs, since, currentTime, spec.bucketMs);
+
+    if (rows.length === 0) {
+        return {
+            period,
+            bucketMs: spec.bucketMs,
+            average: 0,
+            points: [],
+        };
+    }
+
+    const counts = rows.map((row) => Math.round(row.avg_count * 100) / 100);
+    const totalSum = counts.reduce((sum, val) => sum + val, 0);
+    const average = Math.round((totalSum / counts.length) * 100) / 100;
+
+    const windowSize = Math.max(3, Math.min(9, Math.floor(counts.length / 6) || 1));
+    let runningSum = 0;
+    const points = rows.map((row, index) => {
+        runningSum += counts[index];
+        if (index >= windowSize) {
+            runningSum -= counts[index - windowSize];
+        }
+        const currentWindow = Math.min(index + 1, windowSize);
+        const avg = Math.round((runningSum / currentWindow) * 100) / 100;
+        return {
+            t: row.bucket_ts,
+            count: counts[index],
+            avg,
+        };
+    });
+
+    return {
+        period,
+        bucketMs: spec.bucketMs,
+        average,
+        points,
+    };
+}
+
 module.exports = {
     db,
     createGuestAccount,
@@ -1518,6 +1601,10 @@ module.exports = {
     unbanIp,
     listBannedAccounts,
     listBannedIps,
+    PLAYER_COUNT_HISTORY_PERIODS,
+    recordPlayerCountSample,
+    prunePlayerCountHistory,
+    getPlayerCountHistory,
     now,
     GUEST_TTL_MS,
     SESSION_TTL_MS
