@@ -4,8 +4,8 @@ const LogHelper = require("../loghelper");
 const { NpcSyncModule } = require("./modules/npc-sync");
 const { ChatRateLimiter } = require("./chat-rate-limit");
 const { ChatRelay } = require("./chat-relay");
-const { parsePersonalChatMessage } = require("./chat-message");
-const { getAccountPfp } = require("./database");
+const { parsePersonalChatMessage, decodeChatPayload } = require("./chat-message");
+const { getAccountPfp, saveGlobalChatMessage } = require("./database");
 
 // Slot of the chat messages (DataPacketSlot::chatmsg in the game). The payload is the
 // nametag (32 bytes) and then the message (up to 512 bytes, UTF-8, ends with a 0 byte).
@@ -122,6 +122,23 @@ class MapServer {
 				chatRelay.sendGlobalChatMessage(client.game.name, client.username, packet.data, {
 					avatarUrl: pfp ? pfp.pfpUrl : null
 				});
+				if (config.rules.mdata.allowedBroadcastScope.game) {
+					const { nametag, message } = decodeChatPayload(packet.data);
+					if (message) {
+						try {
+							saveGlobalChatMessage({
+								gameId: client.game.name,
+								accountId: client.accountId ? String(client.accountId) : null,
+								author: nametag || client.username || 'Unknown',
+								mapId: this.id ?? null,
+								message,
+								createdAt: Date.now()
+							});
+						} catch (error) {
+							LogHelper.warn(`Failed to persist global chat message: ${error.message}`);
+						}
+					}
+				}
 			}
 		}
 		if(this.gameserver.partyManager.isPartySlot(packet.slot)) {

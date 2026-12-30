@@ -187,6 +187,18 @@ function initializeSchema() {
         CREATE INDEX IF NOT EXISTS idx_banned_ips_ip ON banned_ips(ip);
         CREATE INDEX IF NOT EXISTS idx_banned_ips_expires_at ON banned_ips(expires_at);
 
+        CREATE TABLE IF NOT EXISTS global_chat_messages (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            game_id TEXT NOT NULL,
+            account_id TEXT,
+            author TEXT NOT NULL,
+            map_id INTEGER,
+            message TEXT NOT NULL,
+            created_at INTEGER NOT NULL
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_global_chat_game_id ON global_chat_messages(game_id, id DESC);
+
         CREATE TABLE IF NOT EXISTS player_count_history (
             id INTEGER PRIMARY KEY,
             recorded_at INTEGER NOT NULL,
@@ -1557,6 +1569,98 @@ function getPlayerCountHistory(period = '24h', currentTime = now()) {
     };
 }
 
+/**
+ * Persist a global chat message for a game.
+ *
+ * @param {object} entry
+ * @param {string} entry.gameId
+ * @param {string|null} [entry.accountId]
+ * @param {string} entry.author
+ * @param {number|null} [entry.mapId]
+ * @param {string} entry.message
+ * @param {number} [entry.createdAt]
+ * @returns {{ id: number, gameId: string, authorId: string|null, author: string, mapId: number|null, message: string, createdAt: number }}
+ */
+function saveGlobalChatMessage({ gameId, accountId = null, author, mapId = null, message, createdAt = now() }) {
+    if (!gameId || typeof gameId !== 'string') {
+        throw new Error('Invalid gameId');
+    }
+    if (typeof message !== 'string' || message.length === 0) {
+        throw new Error('Invalid message');
+    }
+    const cleanAccountId = accountId != null && String(accountId).trim() !== '' && String(accountId).trim() !== '0'
+        ? String(accountId).trim()
+        : null;
+    const cleanAuthor = typeof author === 'string' && author.trim() !== '' ? author : 'Unknown';
+    const cleanMapId = Number.isInteger(mapId) ? mapId : (Number.isFinite(Number(mapId)) ? Math.trunc(Number(mapId)) : null);
+    const timestamp = Number.isFinite(createdAt) ? Math.trunc(createdAt) : now();
+
+    const info = db.prepare(`
+        INSERT INTO global_chat_messages (game_id, account_id, author, map_id, message, created_at)
+        VALUES (?, ?, ?, ?, ?, ?)
+    `).run(gameId, cleanAccountId, cleanAuthor, cleanMapId, message, timestamp);
+
+    return {
+        id: Number(info.lastInsertRowid),
+        gameId,
+        authorId: cleanAccountId,
+        author: cleanAuthor,
+        mapId: cleanMapId,
+        message,
+        createdAt: timestamp
+    };
+}
+
+/**
+ * Fetch paginated global chat history for a game in chronological order (oldest first).
+ *
+ * @param {string} gameId
+ * @param {object} [options]
+ * @param {number|null} [options.beforeId] - Return messages with id < beforeId
+ * @param {number} [options.limit=50] - Max messages to return (1..100)
+ * @returns {{ messages: Array<{ id: number, gameId: string, authorId: string|null, author: string, mapId: number|null, message: string, createdAt: number }>, hasMore: boolean }}
+ */
+function getGlobalChatMessages(gameId, { beforeId = null, limit = 50 } = {}) {
+    if (!gameId || typeof gameId !== 'string') {
+        return { messages: [], hasMore: false };
+    }
+    const clampedLimit = Math.max(1, Math.min(100, Number.isFinite(Number(limit)) ? Math.trunc(Number(limit)) : 50));
+    const hasBefore = beforeId !== null && beforeId !== undefined && Number.isFinite(Number(beforeId)) && Number(beforeId) > 0;
+
+    const rows = hasBefore
+        ? db.prepare(`
+            SELECT id, game_id, account_id, author, map_id, message, created_at
+            FROM global_chat_messages
+            WHERE game_id = ? AND id < ?
+            ORDER BY id DESC
+            LIMIT ?
+        `).all(gameId, Math.trunc(Number(beforeId)), clampedLimit + 1)
+        : db.prepare(`
+            SELECT id, game_id, account_id, author, map_id, message, created_at
+            FROM global_chat_messages
+            WHERE game_id = ?
+            ORDER BY id DESC
+            LIMIT ?
+        `).all(gameId, clampedLimit + 1);
+
+    const hasMore = rows.length > clampedLimit;
+    const pageRows = hasMore ? rows.slice(0, clampedLimit) : rows;
+    pageRows.reverse();
+
+    return {
+        messages: pageRows.map((row) => ({
+            id: row.id,
+            gameId: row.game_id,
+            authorId: row.account_id || null,
+            author: row.author,
+            mapId: row.map_id,
+            message: row.message,
+            createdAt: row.created_at
+        })),
+        hasMore
+    };
+}
+
 module.exports = {
     db,
     createGuestAccount,
@@ -1621,6 +1725,8 @@ module.exports = {
     recordPlayerCountSample,
     prunePlayerCountHistory,
     getPlayerCountHistory,
+    saveGlobalChatMessage,
+    getGlobalChatMessages,
     now,
     GUEST_TTL_MS,
     SESSION_TTL_MS

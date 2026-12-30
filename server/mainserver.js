@@ -31,6 +31,7 @@ const {
 	recordPlayerCountSample,
 	prunePlayerCountHistory,
 	getPlayerCountHistory,
+	getGlobalChatMessages,
 } = require('./database');
 const { optionalAuth } = require('./auth-routes');
 const { loadEmojis } = require("./emojis-load.js");
@@ -641,6 +642,30 @@ class MainServer {
 			res.set('Pragma', 'no-cache');
 			res.set('Expires', '0');
 			res.json(this.#emojisIndex);
+		});
+
+		app.get('/api/chat/history', (req, res) => {
+			const gameId = req.query.game;
+			if (!gameId || typeof gameId !== 'string' || !/^[a-zA-Z0-9_-]+$/.test(gameId)) {
+				return res.status(400).json({ error: 'Invalid or missing game parameter' });
+			}
+			const before = req.query.before !== undefined ? Number(req.query.before) : null;
+			if (before !== null && (!Number.isInteger(before) || before <= 0)) {
+				return res.status(400).json({ error: 'Invalid before parameter' });
+			}
+			const limit = req.query.limit !== undefined ? Number(req.query.limit) : 50;
+			const result = getGlobalChatMessages(gameId, {
+				beforeId: before,
+				limit: Number.isFinite(limit) ? limit : 50,
+			});
+			res.set('Cache-Control', 'no-cache, no-store, must-revalidate');
+			res.set('Pragma', 'no-cache');
+			res.set('Expires', '0');
+			res.json({
+				game: gameId,
+				messages: result.messages,
+				hasMore: result.hasMore,
+			});
 		});
 
 		app.get('/api/players/list', (req, res) => {

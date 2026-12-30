@@ -32,4 +32,22 @@ function parsePersonalChatMessage(payload) {
 	return { recipientId, message, payload: cleanPayload };
 }
 
-module.exports = { parsePersonalChatMessage };
+/**
+ * Decodes the nametag and the message out of a chat message payload
+ * (nametag, then message; both NUL-terminated, UTF-8).
+ */
+function decodeChatPayload(payload) {
+	if (!Buffer.isBuffer(payload)) {
+		return { nametag: '', message: '' };
+	}
+	const nametag = payload.subarray(0, Math.min(CHAT_NAMETAG_BYTES, payload.length));
+	const message = payload.subarray(CHAT_NAMETAG_BYTES);
+	const nametagEnd = nametag.indexOf(0);
+	const messageEnd = message.indexOf(0);
+	return {
+		nametag: nametag.toString('utf8', 0, nametagEnd < 0 ? nametag.length : nametagEnd),
+		message: message.toString('utf8', 0, messageEnd < 0 ? message.length : messageEnd)
+	};
+}
+
+module.exports = { parsePersonalChatMessage, decodeChatPayload };
