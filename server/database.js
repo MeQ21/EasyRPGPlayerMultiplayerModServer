@@ -312,6 +312,7 @@ function assertCurrentAccountIds() {
 }
 
 initializeSchema();
+try { db.exec('ALTER TABLE accounts ADD COLUMN username_changed_at INTEGER'); } catch (e) {}
 ensureGuestNameColumn();
 ensurePlaytimeColumns();
 ensureScoreColumn();
@@ -477,6 +478,24 @@ function deleteSession(token) {
 function deleteSessionsForAccount(accountId) {
     const stmt = db.prepare('DELETE FROM sessions WHERE account_id = ?');
     stmt.run(accountId.toString());
+}
+
+function changeUsername(accountId, newUsername, nowFn = Date.now) {
+    const id = accountId.toString();
+    const acc = getAccountById(id);
+    if (!acc || acc.account_type !== 'registered') return { ok: false, error: 'Not allowed' };
+    const oneWeek = 7*24*60*60*1000;
+    if (acc.username_changed_at && (nowFn() - acc.username_changed_at) < oneWeek) {
+        return { ok: false, error: 'Username can only be changed once per week' };
+    }
+    const existing = db.prepare('SELECT id FROM accounts WHERE username = ? AND id != ?').get(newUsername, id);
+    if (existing) return { ok: false, error: 'Username already taken' };
+    try {
+        db.prepare('UPDATE accounts SET username = ?, username_changed_at = ? WHERE id = ?').run(newUsername, nowFn(), id);
+        return { ok: true };
+    } catch (e) {
+        return { ok: false, error: 'Failed to change username' };
+    }
 }
 
 function getAccountById(accountId) {
@@ -1673,6 +1692,7 @@ module.exports = {
     deleteSession,
     deleteSessionsForAccount,
     getAccountById,
+    changeUsername,
     getUsernameById,
     searchUsersByName,
     getAccountPfp,

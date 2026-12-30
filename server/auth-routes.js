@@ -10,6 +10,7 @@ const {
     deleteSession,
     deleteSessionsForAccount,
     getAccountById,
+    changeUsername,
     getUsernameById,
     getAccountPfp,
     searchUsersByName,
@@ -491,7 +492,15 @@ function createAuthRouter(options = {}) {
         res.json(account);
     });
 
-    return router;
+        router.post('/account/username', requireAuth, (req, res) => {
+        const newUsername = (req.body?.username || '').trim();
+        if (!newUsername) return res.status(400).json({ error: 'Username required' });
+        const result = changeUsername(req.auth.accountId, newUsername);
+        if (!result.ok) return res.status(400).json({ error: result.error });
+        return res.json({ ok: true, username: newUsername });
+    });
+
+return router;
 }
 
 const defaultRouter = createAuthRouter();
