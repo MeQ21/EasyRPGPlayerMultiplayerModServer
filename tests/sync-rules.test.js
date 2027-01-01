@@ -58,6 +58,32 @@ test('older exported rules default to an empty movement blacklist', () => {
 	);
 });
 
+test('server normalizes event page allowlists and drops legacy unbounded entries', () => {
+	const normalized = normalizeSyncRules(rules({
+		eventPageSync: [
+			{ mapId: 22, events: [{ eventId: 11, pageIds: [5, 0, 5] }] },
+			{ mapId: 4, events: [{ eventId: 3, pageIds: [2] }] },
+		],
+	}), 'sync-test');
+
+	assert.deepEqual(normalized.eventPageSync, [
+		{ mapId: 4, events: [{ eventId: 3, pageIds: [2] }] },
+		{ mapId: 22, events: [{ eventId: 11, pageIds: [0, 5] }] },
+	]);
+	assert.deepEqual(
+		normalizeSyncRules(rules({
+			eventPageSync: [{ mapId: 22, eventIds: [11] }],
+		}), 'sync-test').eventPageSync,
+		[]
+	);
+	assert.throws(
+		() => normalizeSyncRules(rules({
+			eventPageSync: [{ mapId: 22, events: [{ eventId: 11, pageIds: [65536] }] }],
+		}), 'sync-test'),
+		/invalid page ID/
+	);
+});
+
 test('server rejects movement event IDs outside the wire range and cross-game uploads', () => {
 	assert.throws(
 		() => normalizeSyncRules(rules({

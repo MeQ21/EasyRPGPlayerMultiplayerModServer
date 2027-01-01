@@ -101,7 +101,7 @@ class MapServer {
 			return;
 		}
 		if (packet.slot === EVENT_PAGE_SYNC_SLOT) {
-			if (!packet.flags.broadcastForMap || !this.handleEventPageSync(packet.data)) {
+			if (!packet.flags.broadcastForMap || !this.handleEventPageSync(client, packet.data)) {
 				LogHelper.warn(`Rejected invalid event page sync packet from client ${client.connectionId}`);
 			}
 			return;
@@ -226,9 +226,11 @@ class MapServer {
 		}
 	}
 
-	broadcastMData(mdataSlots) {
+	broadcastMData(mdataSlots, excludedClient = null) {
 		for(let c in this.clients) {
-			this.clients[c].sendMDataPackets(mdataSlots);
+			if (this.clients[c] !== excludedClient) {
+				this.clients[c].sendMDataPackets(mdataSlots);
+			}
 		}
 	}
 
@@ -336,7 +338,7 @@ class MapServer {
 		}
 	}
 
-	handleEventPageSync(data) {
+	handleEventPageSync(client, data) {
 		if (!Buffer.isBuffer(data) || data.length !== 4) {
 			return false;
 		}
@@ -347,7 +349,7 @@ class MapServer {
 		const stored = Buffer.from(data);
 		const state = MData.make(null, EVENT_PAGE_SYNC_SLOT, stored, MData.scope.map);
 		this.eventPageSyncState.set(eventId, state);
-		this.broadcastMData(state);
+		this.broadcastMData(state, client);
 		return true;
 	}
 

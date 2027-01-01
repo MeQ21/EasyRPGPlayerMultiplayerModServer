@@ -33,8 +33,9 @@ function createClient(connectionId) {
 
 test('map server validates, caches, broadcasts, and replays event page sync state', () => {
 	const map = createMapServer();
-	const sender = { connectionId: 'sender', isBanned: false };
+	const sender = createClient('sender');
 	const receiver = createClient('receiver');
+	map.connectClient(sender);
 	map.connectClient(receiver);
 	const state = Buffer.from([4, 0, 3, 0]);
 
@@ -49,6 +50,7 @@ test('map server validates, caches, broadcasts, and replays event page sync stat
 	assert.equal(cached.scope, MData.scope.map);
 	assert.equal(cached.owner, null);
 	assert.deepEqual(cached.blob, state);
+	assert.equal(sender.received.length, 0);
 	assert.equal(receiver.received.length, 1);
 	assert.equal(receiver.received[0].slot, EVENT_PAGE_SYNC_SLOT);
 
