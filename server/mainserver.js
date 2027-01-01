@@ -653,9 +653,17 @@ class MainServer {
 			if (before !== null && (!Number.isInteger(before) || before <= 0)) {
 				return res.status(400).json({ error: 'Invalid before parameter' });
 			}
+			const aroundId = req.query.aroundId !== undefined ? Number(req.query.aroundId) : null;
+			if (aroundId !== null && (!Number.isInteger(aroundId) || aroundId <= 0)) {
+				return res.status(400).json({ error: 'Invalid aroundId parameter' });
+			}
+			if (before !== null && aroundId !== null) {
+				return res.status(400).json({ error: 'before and aroundId cannot be combined' });
+			}
 			const limit = req.query.limit !== undefined ? Number(req.query.limit) : 50;
 			const result = getGlobalChatMessages(gameId, {
 				beforeId: before,
+				aroundId,
 				limit: Number.isFinite(limit) ? limit : 50,
 			});
 			res.set('Cache-Control', 'no-cache, no-store, must-revalidate');

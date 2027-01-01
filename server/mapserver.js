@@ -5,7 +5,13 @@ const { NpcSyncModule } = require("./modules/npc-sync");
 const { ChatRateLimiter } = require("./chat-rate-limit");
 const { ChatRelay } = require("./chat-relay");
 const { parsePersonalChatMessage, decodeChatPayload } = require("./chat-message");
-const { getAccountPfp, saveGlobalChatMessage } = require("./database");
+const {
+	extractReplySnippet,
+	parseIncomingReplyPrefix,
+	buildAuthoritativeReplyWireMessage,
+	encodeChatPayload,
+} = require("./chat-reply");
+const { getAccountPfp, saveGlobalChatMessage, getGlobalChatMessageById } = require("./database");
 
 // Slot of the chat messages (DataPacketSlot::chatmsg in the game). The payload is the
 // nametag (32 bytes) and then the message (up to 512 bytes, UTF-8, ends with a 0 byte).
@@ -79,6 +85,7 @@ class MapServer {
 			LogHelper.warn(`Client ${client.connectionId} sent data too large, max allowed is ${config.rules.mdata.maxSlotDataSize} received is ${packet.data.length}`);
 			return;
 		}
+		let outgoingPacketData = packet.data;
 		if(packet.slot == CHAT_MESSAGE_SLOT) {
 			const sender = client.accountId ? `account:${client.accountId}` : `ip:${client.ip}`;
 			const result = chatRateLimiter.tryConsume(sender, chatMessageCharacters(packet.data));
@@ -119,19 +126,46 @@ class MapServer {
 			// so the relay can use it as the avatar of the Discord message.
 			if(packet.flags.broadcastForGame) {
 				const pfp = client.accountId ? getAccountPfp(client.accountId) : null;
-				chatRelay.sendGlobalChatMessage(client.game.name, client.username, packet.data, {
-					avatarUrl: pfp ? pfp.pfpUrl : null
+				const { nametag, message } = decodeChatPayload(packet.data);
+				let cleanMessage = message;
+				let replyTo = null;
+				const parsedReply = parseIncomingReplyPrefix(message);
+				if (parsedReply) {
+					cleanMessage = parsedReply.body;
+					if (!cleanMessage.trim()) {
+						return;
+					}
+					if (parsedReply.replyToId != null && config.rules.mdata.allowedBroadcastScope.game) {
+						const targetRow = getGlobalChatMessageById(client.game.name, parsedReply.replyToId);
+						if (targetRow) {
+							replyTo = {
+								id: targetRow.id,
+								author: targetRow.author,
+								snippet: extractReplySnippet(targetRow.message),
+							};
+						}
+					}
+					const wireMessage = replyTo
+						? buildAuthoritativeReplyWireMessage(replyTo, cleanMessage)
+						: cleanMessage;
+					outgoingPacketData = encodeChatPayload(packet.data, wireMessage);
+				}
+
+				chatRelay.sendGlobalChatMessage(client.game.name, client.username, outgoingPacketData, {
+					avatarUrl: pfp ? pfp.pfpUrl : null,
+					replyTo,
+					message: cleanMessage,
 				});
 				if (config.rules.mdata.allowedBroadcastScope.game) {
-					const { nametag, message } = decodeChatPayload(packet.data);
-					if (message) {
+					if (cleanMessage) {
 						try {
 							saveGlobalChatMessage({
 								gameId: client.game.name,
 								accountId: client.accountId ? String(client.accountId) : null,
 								author: nametag || client.username || 'Unknown',
 								mapId: this.id ?? null,
-								message,
+								message: cleanMessage,
+								replyToId: replyTo?.id ?? null,
 								createdAt: Date.now()
 							});
 						} catch (error) {
@@ -154,7 +188,7 @@ class MapServer {
 			this.broadcastMData(MData.make(client, packet.slot, packet.data, MData.scope.map));
 
 		if(packet.flags.broadcastForGame && config.rules.mdata.allowedBroadcastScope.game)
-			this.gameserver.broadcastMData(MData.make(client, packet.slot, packet.data, MData.scope.game));
+			this.gameserver.broadcastMData(MData.make(client, packet.slot, outgoingPacketData, MData.scope.game));
 
 		if(packet.flags.saveForPlayer && config.rules.mdata.allowedStoreScope.player) {
 			client.mdata.set(client, packet.slot, packet.data);

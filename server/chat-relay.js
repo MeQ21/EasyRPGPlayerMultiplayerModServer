@@ -55,10 +55,17 @@ function decodeChatPayload(payload) {
  * are carried by the webhook username instead of the message text, so the
  * content is just the message itself.
  */
-function formatGlobalChatMessage(message) {
-	return message.length > DISCORD_CONTENT_MAX_LENGTH
-		? message.slice(0, DISCORD_CONTENT_MAX_LENGTH)
-		: message;
+function formatGlobalChatMessage(message, replyTo = null) {
+	let content = message;
+	if (replyTo && replyTo.author) {
+		const quote = replyTo.snippet
+			? `> **${replyTo.author}:** ${replyTo.snippet}`
+			: `> **${replyTo.author}**`;
+		content = `${quote}\n${message}`;
+	}
+	return content.length > DISCORD_CONTENT_MAX_LENGTH
+		? content.slice(0, DISCORD_CONTENT_MAX_LENGTH)
+		: content;
 }
 
 /**
@@ -135,12 +142,12 @@ class ChatRelay {
 	sendGlobalChatMessage(gameName, username, payload, options = {}) {
 		if (!this.enabled) return;
 		const decoded = decodeChatPayload(payload);
-		const message = decoded.message.trim();
+		const message = (typeof options?.message === 'string' ? options.message : decoded.message).trim();
 		if (message === '') return;
 		const author = decoded.nametag.trim() || username || 'unknown';
 
 		const frame = {
-			content: formatGlobalChatMessage(message),
+			content: formatGlobalChatMessage(message, options?.replyTo ?? null),
 			username: formatRelayUsername(author, gameName)
 		};
 		const avatarUrl = resolveAvatarUrl(this.#publicUrl, options?.avatarUrl);
