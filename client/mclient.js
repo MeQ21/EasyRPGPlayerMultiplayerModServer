@@ -158,7 +158,7 @@ class MClient {
 	}
 
 	sendMDataPacket(mdataSlot, forceEcho = false) {
-		if((mdataSlot.owner.connectionId == this.#connectionId) && !config.echo && !forceEcho) return;
+		if(mdataSlot.owner?.connectionId === this.#connectionId && !config.echo && !forceEcho) return;
 		if (!Buffer.isBuffer(mdataSlot.blob)) {
 			LogHelper.warn(`Rejected outgoing data slot ${mdataSlot.slot} with a non-buffer payload`);
 			return;

@@ -35,7 +35,7 @@ function createReceiver(mapId) {
 	const server = {
 		getGameServer() {
 			// Players get short id 5 here, data the server makes itself id 0
-			return { connectClient() { return true; }, playerIdOf(owner) { return owner.connectionId === undefined ? 0 : 5; } };
+			return { connectClient() { return true; }, playerIdOf(owner) { return !owner || owner.connectionId === undefined ? 0 : 5; } };
 		},
 	};
 	const client = new MClient(ws, request, server);
@@ -90,4 +90,19 @@ test('mdata packets always carry the sender mapId instead of the receiver mapId'
 	assert.deepEqual(decode(sent[1]), { mapId: 7, groups: [
 		{ scope: MData.scope.responce, owner: 0, records: ['sys'] },
 	] });
+});
+
+test('server-owned sync data is sent with system player ID', async () => {
+	const { client: receiver, sent } = createReceiver(7);
+	const payload = Buffer.from([12, 0, 0x78, 0x56, 0x34, 0x12]);
+
+	assert.doesNotThrow(() => {
+		receiver.sendMDataPacket(MData.make(null, 48, payload, MData.scope.game));
+	});
+	await new Promise((resolve) => setImmediate(resolve));
+
+	assert.equal(sent.length, 1);
+	assert.deepEqual([...sent[0]], [
+		3, 7, MData.scope.game, 0, 1, 48, payload.length, ...payload,
+	]);
 });

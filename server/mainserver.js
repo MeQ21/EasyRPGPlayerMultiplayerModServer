@@ -13,7 +13,6 @@ const conf = require('../conf/conf');
 const authRoutes = require('./auth-routes');
 const createFriendsRouter = require('./friends-routes');
 const createMuteRouter = require('./mute-routes');
-const createBanRouter = require('./ban-routes');
 const {
 	validateSession,
 	isAccountBanned,
@@ -32,8 +31,13 @@ const {
 	prunePlayerCountHistory,
 	getPlayerCountHistory,
 	getGlobalChatMessages,
+	getGameSyncRules,
+	setGameSyncRules,
 } = require('./database');
-const { optionalAuth } = require('./auth-routes');
+const { optionalAuth, requireAuth } = require('./auth-routes');
+const createBanRouter = require('./ban-routes');
+const requireModerator = createBanRouter.requireModerator;
+const { normalizeSyncRules } = require('./sync-rules');
 const { loadEmojis } = require("./emojis-load.js");
 const {
 	getCustomCharsets,
@@ -523,6 +527,44 @@ class MainServer {
 		app.use('/api', createFriendsRouter(this));
 		app.use('/api', createMuteRouter());
 		app.use('/api', createBanRouter(this));
+
+		app.get('/api/sync-rules', (req, res) => {
+			const gameId = req.query.game;
+			if (typeof gameId !== 'string' || !this.#isValidGame(gameId)) {
+				return res.status(400).json({ error: 'Valid game ID required' });
+			}
+			res.set('Cache-Control', 'no-cache, no-store, must-revalidate');
+			res.set('Pragma', 'no-cache');
+			res.set('Expires', '0');
+			res.json(getGameSyncRules(gameId) ?? { rules: null, updatedAt: 0 });
+		});
+		app.post('/api/sync-rules', requireAuth, requireModerator, (req, res) => {
+			const gameId = req.query.game;
+			if (typeof gameId !== 'string' || !this.#isValidGame(gameId)) {
+				return res.status(400).json({ error: 'Valid game ID required' });
+			}
+			if (!req.body || typeof req.body !== 'object' || Array.isArray(req.body)) {
+				return res.status(400).json({ error: 'Sync rules object required' });
+			}
+			if (Buffer.byteLength(JSON.stringify(req.body), 'utf8') > 96 * 1024) {
+				return res.status(413).json({ error: 'Sync rules configuration is too large' });
+			}
+
+			let rules;
+			try {
+				rules = normalizeSyncRules(req.body.rules, gameId);
+			} catch (error) {
+				return res.status(400).json({ error: error.message });
+			}
+			const saved = setGameSyncRules(
+				gameId,
+				rules,
+				req.auth.accountId ?? req.auth.username ?? 'unknown'
+			);
+			this.gameservers.get(gameId)?.broadcastSyncRulesUpdate(saved.updatedAt);
+			res.set('Cache-Control', 'no-cache, no-store, must-revalidate');
+			res.json(saved);
+		});
 
 		app.get('/api/players', (req, res) => {
 			const game = req.query.game;

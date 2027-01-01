@@ -43,18 +43,27 @@ const chatRelay = new ChatRelay(
 
 const MAX_DATA_BATCH_BYTES = 1024 * 1024;
 const MAX_DATA_BATCH_RECORDS = 0xffff;
+const {
+	VARIABLE_SYNC_SLOT,
+	SWITCH_SYNC_SLOT,
+	EVENT_PAGE_SYNC_SLOT,
+	SYNC_RULES_UPDATE_SLOT,
+	MAX_SYNC_ID,
+} = require("../client/mdata-encoding");
 class MapServer {
 	clients;
 	gameserver;
 	mdata;
 	clientCount;
 	id;
+	eventPageSyncState;
 	constructor(id, gameserver) {
 		this.clients = {};
 		this.gameserver = gameserver;
 		this.mdata = new MData();
 		this.clientCount = 0;
 		this.id = id;
+		this.eventPageSyncState = new Map();
 		this.npcSync = config.rules.npcSync?.enabled ? new NpcSyncModule(this) : null;
 	}
 
@@ -83,6 +92,22 @@ class MapServer {
 		if(packet.data.length > config.rules.mdata.maxSlotDataSize) 
 		{
 			LogHelper.warn(`Client ${client.connectionId} sent data too large, max allowed is ${config.rules.mdata.maxSlotDataSize} received is ${packet.data.length}`);
+			return;
+		}
+		if (packet.slot === VARIABLE_SYNC_SLOT || packet.slot === SWITCH_SYNC_SLOT) {
+			if (!packet.flags.broadcastForGame || !this.gameserver.handleVariableSwitchSync(packet.slot, packet.data)) {
+				LogHelper.warn(`Rejected invalid variable/switch sync packet from client ${client.connectionId}`);
+			}
+			return;
+		}
+		if (packet.slot === EVENT_PAGE_SYNC_SLOT) {
+			if (!packet.flags.broadcastForMap || !this.handleEventPageSync(packet.data)) {
+				LogHelper.warn(`Rejected invalid event page sync packet from client ${client.connectionId}`);
+			}
+			return;
+		}
+		if (packet.slot === SYNC_RULES_UPDATE_SLOT) {
+			LogHelper.warn(`Rejected client sync-rules update from ${client.connectionId}`);
 			return;
 		}
 		let outgoingPacketData = packet.data;
@@ -289,6 +314,8 @@ class MapServer {
 			client.sendMDataPackets(other.mdata.getFull());
 			client.sendMDataPackets(this.mdata.getFull());
 		}
+		const syncState = [...this.eventPageSyncState.values()];
+		if (syncState.length > 0) client.sendMDataPackets(syncState);
 		this.clientCount++;
 		this.npcSync?.clientJoined(client);
 		this.gameserver.mainserver.handleMapJoin?.(client, this);
@@ -304,8 +331,24 @@ class MapServer {
 		this.npcSync?.clientLeft(client);
 		this.gameserver.mainserver.handleMapOccupancyChange?.(this);
 		if(this.clientCount === 0) {
+			this.eventPageSyncState.clear();
 			this.gameserver.removeEmptyMap(this);
 		}
+	}
+
+	handleEventPageSync(data) {
+		if (!Buffer.isBuffer(data) || data.length !== 4) {
+			return false;
+		}
+		const eventId = data.readUInt16LE(0);
+		if (eventId < 1 || eventId > MAX_SYNC_ID) {
+			return false;
+		}
+		const stored = Buffer.from(data);
+		const state = MData.make(null, EVENT_PAGE_SYNC_SLOT, stored, MData.scope.map);
+		this.eventPageSyncState.set(eventId, state);
+		this.broadcastMData(state);
+		return true;
 	}
 
 	clientIdentityChanging(client) {

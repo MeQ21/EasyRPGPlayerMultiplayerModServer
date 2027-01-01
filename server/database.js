@@ -208,6 +208,13 @@ function initializeSchema() {
         );
 
         CREATE INDEX IF NOT EXISTS idx_player_count_history_recorded_at ON player_count_history(recorded_at);
+
+        CREATE TABLE IF NOT EXISTS game_sync_rules (
+            game_id TEXT PRIMARY KEY,
+            rules_json TEXT NOT NULL,
+            updated_at INTEGER NOT NULL,
+            updated_by TEXT
+        );
     `);
 }
 
@@ -1302,6 +1309,40 @@ function setSpriteToolData(accountId, gameId, kind, items, baseVersion = null) {
     return save();
 }
 
+function getGameSyncRules(gameId) {
+    const row = db.prepare(`
+        SELECT rules_json, updated_at FROM game_sync_rules WHERE game_id = ?
+    `).get(String(gameId));
+    if (!row) {
+        return null;
+    }
+    return {
+        rules: JSON.parse(row.rules_json),
+        updatedAt: row.updated_at,
+    };
+}
+
+function setGameSyncRules(gameId, rules, updatedBy) {
+    const key = String(gameId);
+    const updatedAt = db.transaction(() => {
+        const previous = db.prepare(
+            'SELECT updated_at FROM game_sync_rules WHERE game_id = ?'
+        ).get(key);
+        const nextUpdatedAt = Math.max(now(), (previous?.updated_at ?? 0) + 1);
+        db.prepare(`
+            INSERT INTO game_sync_rules (game_id, rules_json, updated_at, updated_by)
+            VALUES (?, ?, ?, ?)
+            ON CONFLICT (game_id)
+            DO UPDATE SET
+                rules_json = excluded.rules_json,
+                updated_at = excluded.updated_at,
+                updated_by = excluded.updated_by
+        `).run(key, JSON.stringify(rules), nextUpdatedAt, String(updatedBy));
+        return nextUpdatedAt;
+    })();
+    return { rules, updatedAt };
+}
+
 const SPRITE_SHARE_ID_LENGTH = 14;
 const SPRITE_SHARE_ID_ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789';
 // Chat messages are not kept, so a shared item is not needed for long after it was sent
@@ -1819,6 +1860,8 @@ module.exports = {
     removeSpriteFavorite,
     getSpriteToolData,
     setSpriteToolData,
+    getGameSyncRules,
+    setGameSyncRules,
     createSpriteShare,
     getSpriteShare,
     isAccountBanned,

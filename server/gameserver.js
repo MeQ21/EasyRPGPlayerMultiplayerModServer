@@ -1,7 +1,14 @@
 const MData = require("../multplayerdata/mdata");
 const MapServer = require("./mapserver");
 const { PartyManager } = require("./modules/party");
-const { MAX_PLAYER_ID, SYSTEM_PLAYER_ID } = require("../client/mdata-encoding");
+const {
+	MAX_PLAYER_ID,
+	SYSTEM_PLAYER_ID,
+	VARIABLE_SYNC_SLOT,
+	SWITCH_SYNC_SLOT,
+	SYNC_RULES_UPDATE_SLOT,
+	MAX_SYNC_ID,
+} = require("../client/mdata-encoding");
 
 class GameServer {
 	mainserver;
@@ -11,6 +18,8 @@ class GameServer {
 	name;
 	mdata;
 	partyManager;
+	variableSyncState;
+	switchSyncState;
 	// Short player ids (1 to 0xffff) of the connected clients: packets name players by these
 	// instead of their 8 byte account ids. 0 is the server itself (system messages).
 	#playerIds = new Map();
@@ -20,6 +29,8 @@ class GameServer {
 		this.name = name;
 		this.mainserver = server;
 		this.mdata = new MData();
+		this.variableSyncState = new Map();
+		this.switchSyncState = new Map();
 		this.mapservers = [];
 		this.partyManager = new PartyManager(this);
 	}
@@ -35,6 +46,8 @@ class GameServer {
 		client.sendPlayerIds([...this.#playerIds.values()]);
 		this.announcePlayer(client);
 		client.sendMDataPackets(this.mdata.getFull());
+		const syncState = this.getVariableSwitchSyncState();
+		if (syncState.length > 0) client.sendMDataPackets(syncState);
 		return true;
 	}
 
@@ -72,12 +85,49 @@ class GameServer {
 			client.map.disconnectClient(client);
 		}
 		this.clientsCount--;
+		if (this.clientsCount === 0) {
+			this.variableSyncState.clear();
+			this.switchSyncState.clear();
+		}
 	}
 
 	broadcastMData(mdataSlots) {
 		for(let c in this.clients) {
 			this.clients[c].sendMDataPackets(mdataSlots);
 		}
+	}
+
+	handleVariableSwitchSync(slot, data) {
+		if (!Buffer.isBuffer(data) || (slot !== VARIABLE_SYNC_SLOT && slot !== SWITCH_SYNC_SLOT)) {
+			return false;
+		}
+		const expectedLength = slot === VARIABLE_SYNC_SLOT ? 6 : 3;
+		if (data.length !== expectedLength) {
+			return false;
+		}
+		const id = data.readUInt16LE(0);
+		if (id < 1 || id > MAX_SYNC_ID || (slot === SWITCH_SYNC_SLOT && data[2] > 1)) {
+			return false;
+		}
+		const stored = Buffer.from(data);
+		const state = MData.make(null, slot, stored, MData.scope.game);
+		(slot === VARIABLE_SYNC_SLOT ? this.variableSyncState : this.switchSyncState).set(id, state);
+		this.broadcastMData(state);
+		return true;
+	}
+
+	getVariableSwitchSyncState() {
+		return [...this.variableSyncState.values(), ...this.switchSyncState.values()];
+	}
+
+	broadcastSyncRulesUpdate(updatedAt) {
+		const update = MData.make(
+			null,
+			SYNC_RULES_UPDATE_SLOT,
+			Buffer.from(JSON.stringify({ updatedAt }), "utf8"),
+			MData.scope.game
+		);
+		this.broadcastMData(update);
 	}
 
 	getMap(id) {

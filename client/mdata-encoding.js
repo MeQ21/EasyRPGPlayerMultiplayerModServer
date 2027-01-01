@@ -25,6 +25,11 @@ const MAX_GROUP_RECORDS = 0xffff;
 // bytes are sent.
 const CHAT_MESSAGE_SLOT = 11;
 const CHAT_NAMETAG_BYTES = 32;
+const VARIABLE_SYNC_SLOT = 48;
+const SWITCH_SYNC_SLOT = 49;
+const EVENT_PAGE_SYNC_SLOT = 50;
+const SYNC_RULES_UPDATE_SLOT = 51;
+const MAX_SYNC_ID = 10000;
 
 function varintLength(value) {
 	let length = 1;
@@ -139,6 +144,11 @@ function encodePlayerIds(players) {
 
 module.exports = {
 	CHAT_MESSAGE_SLOT,
+	VARIABLE_SYNC_SLOT,
+	SWITCH_SYNC_SLOT,
+	EVENT_PAGE_SYNC_SLOT,
+	SYNC_RULES_UPDATE_SLOT,
+	MAX_SYNC_ID,
 	SYSTEM_PLAYER_ID,
 	MAX_PLAYER_ID,
 	trimChatPayload,
